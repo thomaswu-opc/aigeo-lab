@@ -214,18 +214,31 @@ python viz/mkvideo.py                   # 出 docs/demo/demo.mp4 + demo.srt
 
 ## 10. 邮件正文草稿
 
-> 主题：AI 几何沙盒 · 作品提交（代码仓库 + 5 分钟视频）
+> 主题：AI 几何沙盒 · 作品提交（代码仓库 + 3 分 13 秒演示视频）
 >
 > 您好，
 >
-> 附件/链接为本次提交：
-> - 演示视频（3 分 13 秒，1080p）：https://github.com/thomaswu-opc/aigeo-lab/blob/main/docs/demo/demo.mp4
-> - 代码仓库（Public，无需授权）：https://github.com/thomaswu-opc/aigeo-lab
+> 本次提交两个链接：
+>
+> 1) 演示视频（3 分 13 秒 / 1920×1080 / 30fps）
+>    https://github.com/thomaswu-opc/aigeo-lab/blob/main/docs/demo/demo.mp4
+>    （GitHub 页面内可直接播放；如需下载原件：
+>     https://raw.githubusercontent.com/thomaswu-opc/aigeo-lab/main/docs/demo/demo.mp4 ）
+>    字幕 `docs/demo/demo.srt`，逐镜脚本 `docs/video-script.md`。
+>
+> 2) 代码仓库（Public，无需任何授权即可 clone）
+>    https://github.com/thomaswu-opc/aigeo-lab
 >
 > 一句话说明：沙盒给 agent 一张任务卡和一个"名称不可信"的模型，它自己在几何工具里
 > 观察、测量、改写、落盘并接受审计 —— 交出的每个数字都必须能在某次工具返回里出现过。
 >
-> 复现只需三条命令（无 GPU / 无网络 / 无 LLM）：见仓库 `README.md`。
-> 未完成事项与后续计划写在 `docs/SUBMISSION.md` 第 4、5 节，没有藏。
+> 复现（无 GPU / 无网络 / 无 LLM）：`pip install -r requirements.txt`，
+> 然后 `python selftest.py` 与 `python test_orch.py`（125 项，不需要赛方模型包即可跑）；
+> 全量 `bash reproduce.sh` 需按 README 把赛方模型放进 `pkg/`。
+>
+> 完成度 61%（22/36 题口径，`--reps 3` 实测），未完成事项与后续计划写在
+> `docs/SUBMISSION.md` 第 4、5 节，逐条带根因和证据位置，没有藏。
+>
+> 谢谢！
 >
 > 谢谢！
