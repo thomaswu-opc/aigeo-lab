@@ -388,7 +388,7 @@ function digestOf(s){
     if(sids.length) return `${sids.length} 个实体：${sids.slice(0,6).join(" ")}`;
     return s.slice(0,300);
   }
-  const f3 = x => (Math.abs(x) >= 100 ? x.toFixed(1) : x.toFixed(3));
+  const f3 = x => (x==null||isNaN(x)) ? "?" : (Math.abs(x)>=100 ? x.toFixed(1) : x.toFixed(3));
   if(j.meta && j.solids) return `读入 ${j.solids.length} 个实体 · 格式 ${j.meta.format} · 单位 ${j.meta.unit}（${j.meta.unit_source||"?"}）`;
   if(j.items) return `${j.items.length} 条命中 · ` + j.items.slice(0,4).map(i=>
       `${i.sid}[${(i.dims||[i.d0,i.d1,i.d2]).map(f3).join("×")}]`).join("  ");
@@ -397,7 +397,7 @@ function digestOf(s){
       `${r.sid||r.b}=${(+r.value).toFixed(6)}`).join("  ");
   if(j.groups) return `${j.groups.length} 个互不相连的组 · ` + j.groups.map(g=>`c${g.cid}:${g.n}`).join("  ");
   if(j.value != null && j.witness_a) return `${(+j.value).toFixed(6)} m · 见证点 ` +
-      `(${j.witness_a.map(x=>+x.toFixed(2)).join(", ")}) → (${j.witness_b.map(x=>+x.toFixed(2)).join(", ")})`;
+      `(${j.witness_a.map(x=>isNaN(+x)?"?":(+x).toFixed(2)).join(", ")}) → (${j.witness_b.map(x=>isNaN(+x)?"?":(+x).toFixed(2)).join(", ")})`;
   if(j.info && j.axes) return `覆盖率 ${j.info.coverage} · ${j.info.n_clusters||"?"} 簇法向 · 轴对齐 ${j.info.is_axis_aligned}`;
   if(j.ok != null) return JSON.stringify(j).slice(0,240);
   return JSON.stringify(j).slice(0,300);

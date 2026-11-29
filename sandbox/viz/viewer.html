@@ -209,7 +209,10 @@ async function boot(){
     return;
   }
   renderRuns();
-  const first = S.runs.find(x=>x.kind==="key" && x.has_video) || S.runs[0];
+  // ?tag=xxx 直接定位到某次运行（录屏、给评委发深链接都用得上）
+  const want = (new URLSearchParams(location.search).get("tag") || "").trim();
+  const hit = want ? S.runs.find(r=>r.tag === want) : null;
+  const first = hit || S.runs.find(x=>x.kind==="key" && x.has_video) || S.runs[0];
   if(first) pick(first.tag);
 }
 function renderRuns(){
@@ -386,19 +389,28 @@ function digestOf(s){
     if(sids.length) return `${sids.length} 个实体：${sids.slice(0,6).join(" ")}`;
     return s.slice(0,300);
   }
-  const f3 = x => (Math.abs(x) >= 100 ? x.toFixed(1) : x.toFixed(3));
-  if(j.meta && j.solids) return `读入 ${j.solids.length} 个实体 · 格式 ${j.meta.format} · 单位 ${j.meta.unit}（${j.meta.unit_source||"?"}）`;
-  if(j.items) return `${j.items.length} 条命中 · ` + j.items.slice(0,4).map(i=>
-      `${i.sid}[${(i.dims||[i.d0,i.d1,i.d2]).map(f3).join("×")}]`).join("  ");
-  if(j.item && j.item.sid) return `对齐到 ${j.item.sid} · ${(+j.item.value).toFixed(6)} m`;
-  if(j.rows && j.rows.length) return `${j.rows.length} 行 · ` + j.rows.slice(0,4).map(r=>
-      `${r.sid||r.b}=${(+r.value).toFixed(6)}`).join("  ");
-  if(j.groups) return `${j.groups.length} 个互不相连的组 · ` + j.groups.map(g=>`c${g.cid}:${g.n}`).join("  ");
-  if(j.value != null && j.witness_a) return `${(+j.value).toFixed(6)} m · 见证点 ` +
-      `(${j.witness_a.map(x=>+x.toFixed(2)).join(", ")}) → (${j.witness_b.map(x=>+x.toFixed(2)).join(", ")})`;
-  if(j.info && j.axes) return `覆盖率 ${j.info.coverage} · ${j.info.n_clusters||"?"} 簇法向 · 轴对齐 ${j.info.is_axis_aligned}`;
-  if(j.ok != null) return JSON.stringify(j).slice(0,240);
-  return JSON.stringify(j).slice(0,300);
+  // 这里一个字段意外（dims 里是 null、witness 是字符串）就会抛异常，
+  // 而调用方在 renderFeed 的 forEach 里 —— 一抛就整页中断：中间空白、右侧没几何，
+  // 看起来像「没有数据」，其实是渲染崩了（默认那条 run 就踩中，评委一打开就是白页）。
+  const f3 = x => (x == null || isNaN(x)) ? "?" : (Math.abs(x) >= 100 ? x.toFixed(1) : x.toFixed(3));
+  const f2 = x => (x == null || isNaN(x)) ? "?" : (+x).toFixed(2);
+  try {
+    if(j.meta && j.solids) return `读入 ${j.solids.length} 个实体 · 格式 ${j.meta.format} · 单位 ${j.meta.unit}（${j.meta.unit_source||"?"}）`;
+    if(j.items) return `${j.items.length} 条命中 · ` + j.items.slice(0,4).map(i=>
+        `${i.sid}[${(i.dims||[i.d0,i.d1,i.d2]).map(f3).join("×")}]`).join("  ");
+    if(j.item && j.item.sid) return `对齐到 ${j.item.sid} · ${f3(+j.item.value)} m`;
+    if(j.rows && j.rows.length) return `${j.rows.length} 行 · ` + j.rows.slice(0,4).map(r=>
+        `${r.sid||r.b}=${f3(+r.value)}`).join("  ");
+    if(j.groups) return `${j.groups.length} 个互不相连的组 · ` + j.groups.map(g=>`c${g.cid}:${g.n}`).join("  ");
+    if(j.value != null && j.witness_a) return `${(+j.value).toFixed(6)} m · 见证点 ` +
+        `(${(j.witness_a||[]).map(f2).join(", ")}) → (${(j.witness_b||[]).map(f2).join(", ")})`;
+    if(j.info && j.axes) return `覆盖率 ${j.info.coverage} · ${j.info.n_clusters||"?"} 簇法向 · 轴对齐 ${j.info.is_axis_aligned}`;
+    if(j.ok != null) return JSON.stringify(j).slice(0,240);
+    return JSON.stringify(j).slice(0,300);
+  } catch(err) {
+    // 摘要只是方便读，不该因为它让整页白掉
+    return String(s).slice(0,300);
+  }
 }
 
 /* ---------------- 游标与回放 ---------------- */

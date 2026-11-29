@@ -14,7 +14,7 @@
 | 提交物 | 位置 |
 |---|---|
 | 代码仓库 | `<仓库链接>`（GitHub，Private，已授予 `CtrlPath-Builders` 读权限） |
-| 演示视频（2 分 40 秒） | 仓库内 `docs/demo/demo.mp4`（另上传，`<视频链接>`）· 字幕 `docs/demo/demo.srt` · 逐镜脚本见 `docs/video-script.md` |
+| 演示视频（3 分 13 秒） | 仓库内 `docs/demo/demo.mp4`（另上传，`<视频链接>`）· 字幕 `docs/demo/demo.srt` · 逐镜脚本见 `docs/video-script.md` |
 | 评委入口 | 仓库根 `README.md`（逐条对应赛事要求） |
 | 沙盒详细说明 | `sandbox/README.md`（两条执行路径、成本、LLM 到哪一步卡住） |
 | 实测记录 | `sandbox/runs/bench.md`（逐轮通过率、失败归因、修正前后对比） |
@@ -159,16 +159,20 @@ cd sandbox && python studio.py           # 控制台 #/lab：一段原话 + 一�
 
 ## 7. 视频怎么做的（可复跑）
 
-片子不是录屏，是**由仓库里的真实素材合成**的，生成脚本在 `sandbox/viz/mkvideo.py`：
+片子是**由仓库里的真实素材合成**的；只有一段是录屏（2:31 那段「回看一次运行」），
+录的也是真页面。两个脚本：
 
 ```bash
-cd sandbox && python viz/mkvideo.py     # 出 docs/demo/demo.mp4 + demo.srt
+cd sandbox
+python viz/record.py                    # 录屏段：Playwright 驱动观测台，出 clips/record.mp4
+python viz/mkvideo.py                   # 出 docs/demo/demo.mp4 + demo.srt
 ```
 
 | 画面 | 素材出处 |
 |---|---|
 | 房间 / T07 / T06 三维快照 | `docs/demo/snap_*.png`（`viz/snap3d.py` 出图） |
 | 观测台界面（含「命中 1」、右侧几何、答案区） | `docs/demo/screenshot.png`，真实 run 截图 |
+| **2:31 起的录屏段** | `viz/record.py` 驱动 `view.py` 的观测台：点运行列表 → 点回放 → 点答案「65」跳回证据 → 翻帧看门扇高亮。录的是 `runs/bench_T01_3_3`，动作与光标都是真的 |
 | 审计代码 | `agent/loop.py` 的 `_audit`，逐行照抄 |
 | 终端七步 | `reproduce.sh` 原文；数字取自 `runs/*.md` |
 | 12 行通过率表 | 脚本直接解析 `runs/bench.md §1.8`，不手抄 |
@@ -176,6 +180,12 @@ cd sandbox && python viz/mkvideo.py     # 出 docs/demo/demo.mp4 + demo.srt
 
 旁白用 `edge-tts`（`zh-CN-YunxiNeural`）合成，文本与画面同写在 `mkvideo.py` 的 `SCENES` 里，
 所以**念的和文档写的是同一份**；改一个数重跑即可，不会出现片子与仓库不一致。
+
+录屏段没有脚本化过的「假动作」：所有点击都落在真实 DOM 上（`.` 运行条目 / `#play` /
+答案行 / 右栏 `‹`），截图是按真实时间戳抓的，再按时间戳合成可变帧率视频。
+顺带修掉一个真 bug：观测台默认那条运行会让 `digestOf` 在 `dims=null` 上抛异常，
+`renderFeed` 一断，整页停在空白 —— 评委打开观测页看到的就是白屏。已加保护与兜底，
+`docs/demo/viewer_*.html` 三份导出的快照也一并打了补丁。
 
 ## 8. 仓库与权限
 
@@ -189,7 +199,7 @@ cd sandbox && python viz/mkvideo.py     # 出 docs/demo/demo.mp4 + demo.srt
 - [ ] 仓库是 Private 时，`CtrlPath-Builders` 已受邀为 **Read**，并**已接受**（只发邀请不算）；
 - [ ] `README.md` 里的 `<仓库链接>` / `<视频链接>` 占位符已替换；
 - [ ] `git status` 干净，`runs/`、`variants/`、`pkg/` 没有被误提交；
-      **`docs/demo/demo.mp4` 例外，它要入库**（7.4 MB，评委打开仓库就能看）；
+      **`docs/demo/demo.mp4` 例外，它要入库**（14 MB，评委打开仓库就能看）；
 - [ ] 干净目录里 `git clone` → `pip install -r requirements.txt` → `bash sandbox/reproduce.sh`
       能跑通（模型包按 README 下载后放到 `pkg/`）；
 - [ ] 提交说明第 4 节里「未完成」的每一条，都能在仓库里找到对应证据
@@ -202,7 +212,7 @@ cd sandbox && python viz/mkvideo.py     # 出 docs/demo/demo.mp4 + demo.srt
 > 您好，
 >
 > 附件/链接为本次提交：
-> - 演示视频（2 分 40 秒，仓库内 `docs/demo/demo.mp4`）：`<视频链接>`
+> - 演示视频（3 分 13 秒，仓库内 `docs/demo/demo.mp4`）：`<视频链接>`
 > - 代码仓库（Private）：`<仓库链接>`，已授予 `CtrlPath-Builders` 读权限
 >
 > 一句话说明：沙盒给 agent 一张任务卡和一个"名称不可信"的模型，它自己在几何工具里

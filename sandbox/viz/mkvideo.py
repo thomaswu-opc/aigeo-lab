@@ -13,6 +13,7 @@
 依赖：Pillow、ffmpeg（PATH 里）、edge-tts（pip install edge-tts，第一次要联网合成旁白）。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -556,7 +557,9 @@ def s_end(d, im):
 
 # ── 旁白 ─────────────────────────────────────────────────────────────────
 SCENES = [
-    dict(name="title", dur_hint=8, label="概述", vo=None),
+    dict(name="title", label="概述", vo=(
+        "一个模型文件，一段自然语言要求，文件里的名称一概不可信。"
+        "这条片子只讲一件事：它怎么靠几何，把答案一步步算出来；算不出来的，怎么认。")),
     dict(name="problem", label="问题", vo=(
         "模型文件里的名称、类别、IFC 类型全都不可信：门可能叫 Wall，椅子可能叫 Furniture，"
         "还有好几组不相干的模型塞在同一个文件里。所以这里每一个判断，只能来自形状和位置。")),
@@ -584,9 +587,14 @@ SCENES = [
         "诚实说没做完的：十二道题各跑三次，三十六次过二十二。T08 开门碰椅子三次全挂，"
         "根因是门扇建模时没合上、离墙还有二十五度，要先摆正再扫；还有一次是编排层自己写错话，"
         "落盘后还提示 emit 没做，agent 就反复重写直到耗尽轮次——这条已经修了。")),
+    # 这一镜不是静帧：viz/record.py 驱动真页面录下来的屏（点运行列表 → 回放 → 点答案）。
+    dict(name="rec", label="回看一次运行", clip="record.mp4", vo=(
+        "表上那些数是三次跑出来的。把其中一次摊开看：门扇所在平面和墙面成多少度，"
+        "二十二轮、五十六个事件。点回放，阶段自己往下走，右边那张图就是这一步真正拿到的几何。"
+        "再点答案里的六十五度——它把你带回算出它的那次调用。")),
     dict(name="end", label="仓库", vo=(
         "代码、任务卡、决策记录、复现脚本都在仓库里；模型和运行产物不入库，一条命令重造。"
-        "没做完的、怎么补、代价多大，都写在提交说明里。")),
+        "没做完的、怎么补、代价多大，都写在提交说明里。片子到这里，剩下的交给仓库。")),
 ]
 
 
@@ -657,6 +665,15 @@ def main():
 
     imgs = []
     for i, sc in enumerate(SCENES):
+        if sc.get("clip"):
+            # 这一镜是录屏，没有排版静帧：从片段里抽一帧当占位（--slides-only 与封面用）
+            src = os.path.join(cdir, sc["clip"])
+            if not os.path.exists(src):
+                raise SystemExit("缺 %s —— 先跑 python viz/record.py 录屏" % src)
+            path = os.path.join(sdir, "s%02d_%s.png" % (i, sc["name"]))
+            sh(["ffmpeg", "-y", "-ss", "12", "-i", src, "-frames:v", "1", path])
+            imgs.append(path)
+            continue
         im, d = new_slide()
         if sc["name"] == "title":
             s_title(d, im, sc)
@@ -682,7 +699,10 @@ def main():
     # 1) 旁白 + 每镜时长
     durs, auds = [], []
     for i, sc in enumerate(SCENES):
-        mp3 = os.path.join(adir, "s%02d.mp3" % i)
+        # 缓存名带内容指纹：镜序变了、旁白改了一个字，都不会拿旧音频顶上
+        # （上一版按序号缓存，插一镜之后 s09 的旧旁白被新镜误用）
+        tag = "" if not sc.get("vo") else "_" + hashlib.md5(sc["vo"].encode("utf-8")).hexdigest()[:6]
+        mp3 = os.path.join(adir, "s%02d%s.mp3" % (i, tag))
         if sc.get("vo"):
             if not os.path.exists(mp3) or os.path.getsize(mp3) < 1000:
                 tts(sc["vo"], mp3)
@@ -690,7 +710,7 @@ def main():
             durs.append(ad + 0.55)
             auds.append(mp3)
         else:
-            durs.append(sc["dur_hint"])
+            durs.append(sc.get("dur_hint") or 5.0)
             auds.append(None)
         print("  %02d %-8s %5.1fs" % (i, sc["name"], durs[-1]))
 
@@ -698,6 +718,21 @@ def main():
     clips, total = [], 0.0
     for i, (sc, dd) in enumerate(zip(SCENES, durs)):
         out = os.path.join(cdir, "c%02d.mp4" % i)
+        fade = ("fade=t=in:st=0:d=0.30,fade=t=out:st=%.2f:d=0.30,format=yuv420p"
+                % (dd - 0.32))
+        if sc.get("clip"):
+            # 录屏镜：实拍画面，不加缓推（缓推是给静帧的，实拍再推会晕）。
+            # 旁白比录屏长时用 tpad 定格最后一帧，别让 -stream_loop 把开头跳回来。
+            src = os.path.join(cdir, sc["clip"])
+            vf = ("scale=%d:%d:force_original_aspect_ratio=decrease,"
+                  "pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=0x0b0f14,fps=%d,"
+                  "tpad=stop_mode=clone:stop_duration=10,%s" % (W, H, W, H, FPS, fade))
+            sh(["ffmpeg", "-y", "-i", src, "-t", "%.3f" % dd, "-vf", vf,
+                "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+                "-pix_fmt", "yuv420p", out])
+            clips.append(out)
+            total += dd
+            continue
         pan = 26 if i % 2 == 0 else -26
         # 只放大 2%（多出 20px 纵向余量），且从**顶部**裁：页眉的 46px 上边距必须留住，
         # 之前居中裁会吃掉大半页眉（第一版成片里标题几乎贴到画面顶边）。
