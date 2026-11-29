@@ -109,6 +109,83 @@ def card_field_groups(card_text):
     return groups
 
 
+_CN_DIGIT = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+             "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+# 「五个位置 / 三个摆放 / 两份产物」：卡里列举几个点，就是要求量几处。
+_COUNT_RE = re.compile(r"(?<![0-9])([0-9]+|[一二两三四五六七八九十]+)\s*(?:个|份)\s*"
+                       r"(?:位置|摆放|姿态|产物|文件|副本)")
+
+
+def _cn_int(s):
+    """中文数词转整数（只覆盖 1~99，任务卡里够用）。"""
+    if s.isdigit():
+        return int(s)
+    if s == "十":
+        return 10
+    if "十" in s:
+        a, b = s.split("十", 1)
+        return (_CN_DIGIT.get(a, 1) if a else 1) * 10 + (_CN_DIGIT.get(b, 0) if b else 0)
+    return _CN_DIGIT.get(s, 0)
+
+
+def card_point_count(card_text):
+    """任务卡要求「几个点位 / 几份产物」——只从答案字段表读，不从正文猜语义。
+
+    两个来源，取最大值：
+      ① 字段名的编号前缀：`p1_/p2_/p3_x` → 同词干下不同序号有几个（T05 的三个位置）
+      ② 字段值说明里的列举语：「五个位置各一项」「3 个摆放」（T02 的五个 d 值）
+
+    为什么编排层要读这个数：T02 的卡要求 5 个位置的相交体积，agent 只量了 d=0 一处就
+    advance，后面被「REPORT 只允许 answer」挡住，于是交了一份缺证声明。它不是不会算，
+    是没意识到「卡上还有 4 个位置没量」—— 而这句话在卡里是写死的，照读即可。
+    读不到（返回 0/1）就整条不生效，不做任何猜测。
+    """
+    n = 0
+    for line in (card_text or "").splitlines():
+        s = line.strip()
+        if not s.startswith("|"):
+            continue
+        cells = s.split("|")
+        if len(cells) < 3:
+            continue
+        keys = re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", cells[1])
+        buckets = {}
+        for k in keys:
+            m = re.match(r"^([A-Za-z]+?)(\d+)_", k)
+            # 只认「短词干 + 序号」：`p1_/p2_/p3_` 是点位编号，
+            # 而 `state1_/state2_` 说的是两种状态（T08），不是「要量两处」。
+            if m and len(m.group(1)) <= 2:
+                buckets.setdefault(m.group(1), set()).add(int(m.group(2)))
+        for idx in buckets.values():
+            if len(idx) >= 2:
+                n = max(n, len(idx))
+        for m in _COUNT_RE.finditer(cells[2]):
+            n = max(n, _cn_int(m.group(1)))
+    return n
+
+
+def _canon_args(args):
+    """把调用参数压成可比较的签名：字符串里裹着的 JSON 先解析，列表排序。"""
+    def norm(v):
+        if isinstance(v, str):
+            t = v.strip()
+            if t[:1] in "[{":
+                try:
+                    return norm(json.loads(t))
+                except Exception:
+                    return t
+            return t
+        if isinstance(v, dict):
+            return tuple(sorted((str(k), norm(x)) for k, x in v.items()))
+        if isinstance(v, (list, tuple)):
+            return tuple(sorted((norm(x) for x in v), key=repr))
+        return v
+    try:
+        return repr(norm(args))
+    except Exception:
+        return repr(args)
+
+
 def _out_fp(obs):
     """返回内容指纹：去掉编排层追加的引导字段后再哈希。"""
     if not obs:
@@ -180,6 +257,14 @@ PHASE_TOOLS = {
     "RECOVER":  {"principal_frame", "clusters", "segment", "select", "gaps", "load", "pick"},
     "REPORT":   {"answer"},
 }
+
+# 「定位类」测量工具：调用参数里带位置/对象，换个参数就是换一处量。
+# 从 MEASURE 白名单里减掉「问结构」和「纯算术」的那些 —— select 换个 fields 列表、
+# calc 换个加数，参数都不同，但它们不构成「又量了一处」。
+# 实测：不做这个减法，T02 只量了 1 个 d 值却有 13 处「不同参数」，点数门控完全哑火。
+_POINT_TOOLS = (PHASE_TOOLS["MEASURE"]
+                - {"select", "pick", "merge", "contains", "calc", "rank",
+                   "mesh_health", "profile", "levels", "assembly", "openings"})
 
 # 会改变几何的工具。一旦调用，所有「同参数 = 同结果」的缓存与重复判定都必须失效。
 # duplicate / reset / to_cylinder 也算：它们改的是场景或实体本身，不是量一次就完的只读动作。
@@ -396,6 +481,12 @@ class Loop:
         # 上一次成功落盘时清单打了几项：多产物任务（每个位置一个文件）靠它判
         # 「这次 emit 之后有没有新干活」，而不是拿整体完成率拦中间产物。
         self._done_at_emit = 0
+        # 上一次成功落盘时的「同一份东西」签名：(路径, 场景几何指纹, sids)。
+        # 用来抓「几何没变、路径没变，却反复 emit 同一个文件」—— 实测 T05 一轮里
+        # emit 了 8 次、其中 5 次是同一份，轮次全耗在这上面。
+        self._emit_last_sig = None
+        self._emit_cur_sig = None
+        self._emit_dup_rejects = 0
         # EDIT 内的 edit 工具签名计数：同一 (tool, sids, delta) 重复 ≥2 次判空转，
         # 打断并提示回到 checklist 下一个未完成项。这是防「左挪 1mm 右挪 1mm」死循环的核心。
         self._edit_sigs = {}
@@ -418,6 +509,11 @@ class Loop:
         # 先触发的那条会把另一条的额度吃掉，等于只有一条真正生效（第五道就是这么来的）。
         self._cardkey_rejects = 0
         self.card_fields = card_field_groups(card_text)
+        # 任务卡要求几个点位（`p1_/p2_/p3_` 或「五个位置」）。MEASURE 退出时用它
+        # 核对「是不是每个点位都量过了」—— T02 只量 1 个 d 值就推进，最后交了缺证。
+        # 读不到（0/1）就整条不生效：宁可不拦，也不替 agent 决定该量几处。
+        self.card_points = card_point_count(card_text)
+        self._points_rejects = 0
         # 「第一次报缺证先拦一次」的标记：写层任务一次都没动手时，先让它试一次编辑原语。
         self._insuf_nudged = False
         # 审计总拒绝上限：真正该卡住重试的是**预算**，不是次数。固定 3 次会把「已经在一版一版
@@ -622,6 +718,10 @@ class Loop:
             "measured": (self._draft_board(limit=14)
                          if self.phase in ("VERIFY", "REPORT") else None),
             "elapsed_s": round(time.time() - self.t0, 2),
+            # 点位进度：卡上要求几个点位、已经量了几处。这是事实，不是判断 ——
+            # 实测 T02 只量了 5 个 d 值里的 1 个就进 REPORT，报告里写「五个位置」，
+            # 但它从头到尾没看见过「要求 5 / 已量 1」这句话。
+            "points_note": self._points_note(),
             "card": self.card_text,
             "model": self.model_path,
             "tools": [t["function"]["name"] for t in sch.tool_specs(only=allowed)],
@@ -730,6 +830,40 @@ class Loop:
         if name not in TOOLS:
             self.L.append("policy_error", {"error": "未注册工具 %s" % name})
             return
+        if name == "emit" and isinstance(act.get("args"), dict):
+            a_ = act["args"]
+            path_ = a_.get("path")
+            if path_:
+                sig = (str(path_), self._scene_fp(), tuple(sorted(_arg_sids(a_))))
+                self._emit_cur_sig = sig
+                # 同一份东西再写一遍：路径、几何、sids 全都没变。
+                # 不拦的话 agent 会把「落盘」当成进度 —— T05 一轮 43 个 EDIT 步里有 8 次 emit，
+                # 5 次是同一个文件。写盘不产生新证据，也不会让清单打勾，唯一作用就是烧轮次。
+                # 只拒 2 次：确实存在「内容一样但要重新覆盖」（比如上一次写坏了）的情况，
+                # 也给「卡里要求的产物就是这一份」留出口。
+                if sig == self._emit_last_sig and self._emit_dup_rejects < 2:
+                    self._emit_dup_rejects += 1
+                    self.gate_rejects += 1
+                    pend = [i for i in range(len(self.edit_checklist))
+                            if i not in self._edit_done]
+                    nxt = ""
+                    if pend:
+                        it = self.edit_checklist[pend[0]]
+                        nxt = "清单里下一项还没做：%s(sids=%s)。" % (
+                            it["tool"], ",".join(it["sids"]) or "—")
+                    self.steps.append({
+                        "id": "gate", "phase": self.phase, "tool": "emit",
+                        "rejected": True,
+                        "why": "与上次落盘完全相同（同一路径、几何未变）",
+                        "obs": "这一版和上一次落盘是**同一份东西**：路径相同、几何一点没变、"
+                               "sids 也相同。重写同一个文件不会产生新证据，也不会让清单打勾。"
+                               + nxt +
+                               "要么先做改动，要么直接 answer 收卷。第 %d 次拒绝，"
+                               "再拒 %d 次后放行。" % (self._emit_dup_rejects,
+                                                     2 - self._emit_dup_rejects)})
+                    self.L.append("emit_dup_reject", {"path": str(path_),
+                                                      "rejects": self._emit_dup_rejects})
+                    return
         # emit 硬门控（方案 1）：清单未完成占比高时拒 emit，最多 EMIT_GATE_MAX 次后放行。
         # 动机：T06 三轮 agent 都只做"加宽到 6.0"就 emit（跳过最难的 reopen_round 和整个 5.4
         # 阶段），软提示拦不住 —— 它选择无视、直接交卷。硬拦 1-2 次逼它回头补，但设上限防死锁
@@ -1362,6 +1496,8 @@ class Loop:
                                                      "count": self._edit_sigs[sig]})
         if name == "emit" and isinstance(out, dict) and out.get("path"):
             self.emitted.add(out["path"])
+            # 记下这一版长什么样：下次 emit 若签名完全相同，就是「同一份东西再写一遍」。
+            self._emit_last_sig = self._emit_cur_sig
             # 记下本次落盘时完成了多少项：下次 emit 用它判断「中间产物」还是「空转再落一次」
             self._done_at_emit = len(self._edit_done)
             # emit 是 checklist 的最后一项，但 agent 常做完一部分就落盘（实测 T06 做完 8/13
@@ -1620,6 +1756,16 @@ class Loop:
             return False
         if self.phase in self._forced_from or self.phase not in ("IDENTIFY", "MEASURE", "VERIFY"):
             return False
+        # 点位没量齐时不给代推：一旦推出去，MEASURE 就再也回不来了（后续阶段的白名单
+        # 语义已经变了），等于把「补量」的窗口永久关掉。代价是这一段可能多烧几轮，
+        # 但有界 —— 收口窗口（_maybe_close）到 85% 仍会把它推走，不会无界。
+        if self.phase == "MEASURE" and self._points_short():
+            if not getattr(self, "_force_held_logged", False):
+                self._force_held_logged = True
+                self.L.append("force_held", {"step": sid, "phase": self.phase,
+                                             "why": "点位未量齐，先不代推",
+                                             "points": self._points_short()})
+            return False
         if not self._gate_pass():
             # 门控没过（例如还有未消解的失败）说明这不是打转，是在补前置条件。
             self._spin = 0
@@ -1692,7 +1838,80 @@ class Loop:
         }.get(self.phase)
         return True if gate is None else bool(gate())
 
+    def _points_got(self):
+        """MEASURE 里「参数不同」的定位测量做了几处。
+
+        去重是必要的：同一个位置量三遍仍然是「一处」。参数里裹着的 JSON 先解析再排序，
+        否则 `["C017"]` 与 `"[\"C017\"]"` 会被当成两次不同的测量。
+
+        只数「定位类」测量工具（见 _POINT_TOOLS）：`select` 换个 fields 列表也算参数不同，
+        `calc` 换个加数也算 —— 把这两个算进来，T02 实测「13 处不同」，门控直接哑火。
+        这不是「量了几处」，是「问了几次」。
+        """
+        seen, got = set(), 0
+        for sid in self.measurements:
+            st = next((x for x in reversed(self.steps) if x.get("id") == sid), None)
+            if not st or st.get("phase") != "MEASURE" or st.get("error") or st.get("rejected"):
+                continue
+            if st.get("tool") not in _POINT_TOOLS:
+                continue
+            sig = (st.get("tool"), _canon_args(st.get("args")))
+            if sig in seen:
+                continue
+            seen.add(sig)
+            got += 1
+        return got
+
+    def _points_short(self):
+        """卡上列了 N 个点位、实际只量了 M 处时返回 (M, N)，否则 None。
+
+        只管纯测量任务：写层的 `p1_/p2_/p3_` 是**要摆到的位置**，不是「已经量过的点」，
+        拿它当 MEASURE 的配额会逼 agent 在动手改之前就量三个还不存在的摆放。
+        """
+        need = self.card_points
+        if not self.read_only or need < 2:
+            return None
+        got = self._points_got()
+        return None if got >= need else (got, need)
+
+    def _points_note(self):
+        """写进上下文的「还差几处」——模型每轮都看得见，不靠它自己数账本。"""
+        if self.phase != "MEASURE" or not self.read_only or self.card_points < 2:
+            return None
+        got = self._points_got()
+        if got >= self.card_points:
+            return None
+        return ("任务卡的答案字段要求 %d 个点位，目前**参数不同**的测量只有 %d 处"
+                "（同一处量几遍仍算一处）。缺的点位不会自己出现在结果里："
+                "要么接着量，要么在 unknowns 里写明为什么量不了。" % (self.card_points, got))
+
+    def _scene_fp(self):
+        """当前场景的几何指纹（bbox / 顶点数，六位小数）。用于判「两次 emit 是不是同一份」。"""
+        blob = json.dumps(self._geo_snapshot(), sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
     def _advance(self, why):
+        # 点数门控：卡上列了几个点位，就得有几处**参数不同**的测量。
+        # 放在 gate 之前 —— 「量过至少一次」这条早就满足了，真正的缺口是「量得不够」。
+        # 只提醒 2 次：有的点位确实量不出来（遮挡、观测不到），第三次按 agent 的判断放行，
+        # 由它在 unknowns 里交代；无限拦会把「诚实报缺证」也堵死。
+        short = self._points_short() if self.phase == "MEASURE" else None
+        if short and self._points_rejects < 2:
+            self._points_rejects += 1
+            got, need = short
+            self.gate_rejects += 1
+            self.L.append("advance_rejected", {"phase": self.phase, "why": why,
+                                               "points": {"got": got, "need": need},
+                                               "board": self.context()["board"]})
+            self.steps.append({
+                "id": "gate", "phase": self.phase, "tool": "advance_phase",
+                "rejected": True, "why": why,
+                "obs": "任务卡的答案字段要求 %d 个点位，账本里**参数不同**的测量只有 %d 处"
+                       "（同一处量几遍仍算一处）。缺的点位不会自己出现在结果里 —— "
+                       "要么接着量，要么在 unknowns 里写明为什么量不了。"
+                       "这是第 %d 次提醒，再提醒 %d 次后按你的判断放行。"
+                       % (need, got, self._points_rejects, 2 - self._points_rejects)})
+            return
         if not self._gate_pass():
             self.gate_rejects += 1
             self.L.append("advance_rejected", {"phase": self.phase, "why": why,

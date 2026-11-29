@@ -539,5 +539,104 @@ check("第 12 步再提醒一次",
 lp_r._call("translate", {"sids": ["C001"], "delta": [0.1, 0.0, 0.0]}, "真的动手改")
 check("改了几何之后计数清零", lp_r._readonly_in_edit, 0)
 
+# 7o. 点数门控：卡上列了 5 个点位，只量了 1 处就 advance → 拒（最多 2 次后放行）
+_CARD_5 = ("# T\n\n## 答案字段名\n\n| 键 | 值 |\n|---|---|\n"
+           "| `sphere_radius_m` | 数，球半径 |\n"
+           "| `positions` | list，五个位置各一项：`{d_m, ratio_inside}` |\n\n## 约束\n\n无\n")
+lp_s = Loop(Bus(ledger()), ledger(), FakePolicy(), _CARD_5, "card.md", "m.ifc",
+            max_turns=60, read_only=True)
+lp_s.phase = "MEASURE"
+check("卡上点数解析 = 5", lp_s.card_points, 5)
+# 同一个位置量三遍：参数完全相同 → 只算一处
+for _i in range(3):
+    _s = {"id": "m%d" % _i, "phase": "MEASURE", "tool": "sphere_region",
+          "args": {"sid": "C001", "box": [0, 0, 0, 1, 1, 1]}}
+    lp_s.steps.append(_s)
+    lp_s.measurements.append(_s["id"])
+check("同一处重复量只算 1 处", lp_s._points_short(), (1, 5))
+# select 换 fields、calc 换加数都会让「参数不同」，但那不是「又量了一处」
+for _i, (_t, _a) in enumerate([("select", {"items": ["C001"], "fields": ["sid", "d0"]}),
+                               ("select", {"items": ["C001"], "fields": ["sid", "d1"]}),
+                               ("calc", {"a": 1.0, "b": 2.0, "op": "+"}),
+                               ("calc", {"a": 1.0, "b": 3.0, "op": "+"})]):
+    _s = {"id": "q%d" % _i, "phase": "MEASURE", "tool": _t, "args": _a}
+    lp_s.steps.append(_s)
+    lp_s.measurements.append(_s["id"])
+check("select/calc 不冒充「又量了一处」", lp_s._points_short(), (1, 5))
+check("上下文里有「要求 5 已量 1」的提示",
+      "要求 5 个点位" in (lp_s._points_note() or ""), True)
+# 没量齐时不给代为推进（推出去就再也回不来）
+lp_s._spin = 6
+check("点位没齐时不代推", lp_s._maybe_force("x", {"obs": "{}"}, "连续 5 步无新数"), False)
+check("代推被挡后仍在 MEASURE", lp_s.phase, "MEASURE")
+lp_s._advance("量完了")
+_pt = [e for e in lp_s.L if e.get("kind") == "advance_rejected"
+       and isinstance(e["payload"].get("points"), dict)]
+check("只量 1/5 就 advance 被拒", len(_pt), 1)
+check("拒的时候点明 1/5", _pt and (_pt[0]["payload"]["points"]["got"],
+                                   _pt[0]["payload"]["points"]["need"]), (1, 5))
+check("被拒时留在 MEASURE", lp_s.phase, "MEASURE")
+# 参数里裹着字符串形式的 JSON / 列表顺序不同 → 算**同**一处
+_s2 = {"id": "m9", "phase": "MEASURE", "tool": "sphere_region",
+       "args": {"sid": "C001", "box": "[0, 0, 0, 1, 1, 1]"}}
+lp_s.steps.append(_s2)
+lp_s.measurements.append("m9")
+check("字符串/数组两种写法算同一处", lp_s._points_short(), (1, 5))
+# 补齐到 5 处不同参数 → 放行
+for _i in range(4):
+    _s = {"id": "n%d" % _i, "phase": "MEASURE", "tool": "sphere_region",
+          "args": {"sid": "C001", "box": [0, 0, 0, 1, 1, _i + 2]}}
+    lp_s.steps.append(_s)
+    lp_s.measurements.append(_s["id"])
+check("补齐 5 处后不再缺", lp_s._points_short(), None)
+lp_s._advance("五个位置都量了")
+check("补齐后能推进", lp_s.phase, "EDIT")
+
+# 7p. 点数门控：读不出点数就不生效（不猜）
+lp_t = Loop(Bus(ledger()), ledger(), FakePolicy(), "card", "card.md", "m.ifc",
+            max_turns=60, read_only=True)
+lp_t.phase = "MEASURE"
+check("无字段表 → 点数 0", lp_t.card_points, 0)
+check("点数 0 时不拦", lp_t._points_short(), None)
+# 写层的 p1_/p2_/p3_ 是「要摆到的位置」，不是「已量的点」—— 不能当 MEASURE 的配额
+lp_w = Loop(Bus(ledger()), ledger(), FakePolicy(), _CARD_5, "card.md", "m.ifc",
+            max_turns=60, read_only=False)
+lp_w.phase = "MEASURE"
+check("写层不套点位门控", lp_w._points_short(), None)
+
+# 7q. emit 判重：同一路径 + 几何未变 → 拒；改了几何再 emit 就放行
+lp_u = mk_editloop()
+lp_u.phase = "EDIT"
+lp_u.edit_checklist = []          # 隔离掉「清单未完成」那道门控，只看判重
+lp_u.bus.scene = [_Solid("C007", "wall",
+                         np.array([[0, 0, 0], [0.2, 0, 0], [0.2, 4, 0], [0, 4, 0],
+                                   [0, 0, 3], [0.2, 0, 3], [0.2, 4, 3], [0, 4, 3]], float),
+                         np.array([[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6],
+                                   [0, 4, 5], [0, 5, 1], [1, 5, 6], [1, 6, 2],
+                                   [2, 6, 7], [2, 7, 3], [3, 7, 4], [3, 4, 0]], int))]
+_p_dup = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", "_tmp_dup.gltf")
+lp_u._dispatch({"tool": "emit", "args": {"path": _p_dup}, "why": "首次落盘"})
+check("首次落盘成功", len(lp_u.emitted), 1)
+check("首次落盘不受判重影响", len([e for e in lp_u.L if e.get("kind") == "emit_dup_reject"]), 0)
+lp_u._dispatch({"tool": "emit", "args": {"path": _p_dup}, "why": "再落一次"})
+check("同路径同几何再落盘被拒",
+      len([e for e in lp_u.L if e.get("kind") == "emit_dup_reject"]), 1)
+# 第 2 次仍拒，第 3 次超上限放行（防死锁：上一次可能写坏了，要允许覆盖）
+lp_u._dispatch({"tool": "emit", "args": {"path": _p_dup}, "why": "再落一次"})
+check("第 2 次重复落盘仍被拒",
+      len([e for e in lp_u.L if e.get("kind") == "emit_dup_reject"]), 2)
+lp_u._dispatch({"tool": "emit", "args": {"path": _p_dup}, "why": "再落一次"})
+check("第 3 次超上限放行", lp_u._emit_dup_rejects, 2)
+# 改了几何之后，同一路径当然要允许覆盖
+lp_u._dispatch({"tool": "translate", "args": {"sids": ["C007"], "delta": [0.3, 0, 0]},
+                "why": "挪一下"})
+lp_u._dispatch({"tool": "emit", "args": {"path": _p_dup}, "why": "改完再落盘"})
+check("改了几何后同路径可再落盘", len(lp_u.emitted), 1)
+for _p in list(lp_u.emitted):
+    try:
+        os.remove(_p)
+    except OSError:
+        pass
+
 print("\n%d 通过 / %d 失败" % (ok, fail))
 sys.exit(1 if fail else 0)
