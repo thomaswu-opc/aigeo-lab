@@ -6,6 +6,10 @@
 **评委从这里开始**：`docs/SUBMISSION.md` —— 完成度、未完成事项（逐条带根因）、后续计划、
 三条复现命令。本文是方法长文，那份是提交口径。
 
+**演示视频（3 分 13 秒 / 1080p）**：
+<https://github.com/thomaswu-opc/aigeo-lab/blob/main/docs/demo/demo.mp4>（页面内直接播放；
+离线副本 `docs/demo/demo.mp4`，字幕 `docs/demo/demo.srt`）
+
 参赛作品覆盖 **10 题全部**（Task 01 的四小问都做了答案：位置关系、三距离、门扇夹角、绕角旋转 90° 重算）：
 
 - **读**（只交数字，不交文件）：

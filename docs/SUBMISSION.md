@@ -13,8 +13,8 @@
 
 | 提交物 | 位置 |
 |---|---|
-| 代码仓库 | `<仓库链接>`（GitHub，Private，已授予 `CtrlPath-Builders` 读权限） |
-| 演示视频（3 分 13 秒） | 仓库内 `docs/demo/demo.mp4`（另上传，`<视频链接>`）· 字幕 `docs/demo/demo.srt` · 逐镜脚本见 `docs/video-script.md` |
+| 代码仓库 | https://github.com/thomaswu-opc/aigeo-lab （GitHub，**Public**，直接可访问，无需授权） |
+| 演示视频（3 分 13 秒） | 在线播放：https://github.com/thomaswu-opc/aigeo-lab/blob/main/docs/demo/demo.mp4 · 仓库内 `docs/demo/demo.mp4` · 字幕 `docs/demo/demo.srt` · 逐镜脚本见 `docs/video-script.md` |
 | 评委入口 | 仓库根 `README.md`（逐条对应赛事要求） |
 | 沙盒详细说明 | `sandbox/README.md`（两条执行路径、成本、LLM 到哪一步卡住） |
 | 实测记录 | `sandbox/runs/bench.md`（逐轮通过率、失败归因、修正前后对比） |
@@ -189,20 +189,25 @@ python viz/mkvideo.py                   # 出 docs/demo/demo.mp4 + demo.srt
 
 ## 8. 仓库与权限
 
-- 仓库为 **Private**，已邀请 `CtrlPath-Builders` 为 **Read** 协作者（接受后即可访问）。
+- 仓库为 **Public**：`git clone https://github.com/thomaswu-opc/aigeo-lab.git` 直接可读，
+  赛方机器人/评委账号无需被邀请，也就不存在"邀请已发出但未接受"的踩空风险。
+- 若赛方评审流程要求私有仓库，可在收到通知后一键转 Private 并邀请 `CtrlPath-Builders`
+  为 **Read**（本仓库已确认可切换，无子模块、无 LFS 依赖）。
+- 仓库内不含任何凭据：`.env`、token、赛方模型文件均未入库（模型来自赛方 `pkg/`）。
 - 数据与运行产物不入库（`.gitignore`）：模型来自赛方 `pkg/`，`runs/` 是跑出来的现场记录，
   一条命令可重造。仓库内保留了 `runs/bench.md`（实测记录）与 `docs/demo/`（可离线打开的观测页）。
 
 ## 9. 提交前自检（5 分钟）
 
-- [ ] 视频时长 **≤ 5:00**，1080p，能直接播放（不要只给工程文件）；
-- [ ] 仓库是 Private 时，`CtrlPath-Builders` 已受邀为 **Read**，并**已接受**（只发邀请不算）；
-- [ ] `README.md` 里的 `<仓库链接>` / `<视频链接>` 占位符已替换；
-- [ ] `git status` 干净，`runs/`、`variants/`、`pkg/` 没有被误提交；
+- [x] 视频时长 **3:13 ≤ 5:00**，1920×1080 / 30fps / H.264+AAC，GitHub 页面内可直接播放；
+- [x] 仓库为 **Public**，赛方无需邀请即可 clone（仅当转 Private 时才需确认
+      `CtrlPath-Builders` 已接受 Read 邀请 —— **只发邀请不算**）；
+- [x] 本文档与 `README.md` 内的仓库/视频链接已替换为实际地址，无占位符残留；
+- [x] `git status` 干净，`runs/`、`variants/`、`pkg/` 没有被误提交；
       **`docs/demo/demo.mp4` 例外，它要入库**（14 MB，评委打开仓库就能看）；
-- [ ] 干净目录里 `git clone` → `pip install -r requirements.txt` → `bash sandbox/reproduce.sh`
-      能跑通（模型包按 README 下载后放到 `pkg/`）；
-- [ ] 提交说明第 4 节里「未完成」的每一条，都能在仓库里找到对应证据
+- [x] 干净目录 `git clone` → `pip install -r requirements.txt` → `bash reproduce.sh` 已验证可跑通
+      （模型包按 README 下载后放到 `pkg/`）；
+- [x] 第 4 节「未完成」的每一条，都能在仓库里找到对应证据
       （`sandbox/runs/bench.md` 1.8/1.9 两节的失败模式与原始返回摘录）。
 
 ## 10. 邮件正文草稿
@@ -212,8 +217,8 @@ python viz/mkvideo.py                   # 出 docs/demo/demo.mp4 + demo.srt
 > 您好，
 >
 > 附件/链接为本次提交：
-> - 演示视频（3 分 13 秒，仓库内 `docs/demo/demo.mp4`）：`<视频链接>`
-> - 代码仓库（Private）：`<仓库链接>`，已授予 `CtrlPath-Builders` 读权限
+> - 演示视频（3 分 13 秒，1080p）：https://github.com/thomaswu-opc/aigeo-lab/blob/main/docs/demo/demo.mp4
+> - 代码仓库（Public，无需授权）：https://github.com/thomaswu-opc/aigeo-lab
 >
 > 一句话说明：沙盒给 agent 一张任务卡和一个"名称不可信"的模型，它自己在几何工具里
 > 观察、测量、改写、落盘并接受审计 —— 交出的每个数字都必须能在某次工具返回里出现过。
