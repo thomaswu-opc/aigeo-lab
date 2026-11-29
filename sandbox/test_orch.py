@@ -513,8 +513,15 @@ for p_ in list(lp_j.emitted):
 # 真实场景加载 + 对 C004 做一次 stretch_axis，再故意回传带旧 bbox_hi 的 dict
 lp_k = mk_editloop()
 lp_k.phase = "EDIT"
-lp_k._call("load", {"path": "../pkg/AI-Geometry-Models/IFC/AI_Geometry_Input.ifc"},
-           "载入场景")
+# 不 load 赛方真实 IFC：那份模型不随仓库分发，评委环境里没有，load 会失败并把
+# 下面三条 stale 断言带成假阴性。这里直接注入一块 4.8×4×0.12 的地板当 C004，
+# bbox 与真实场景里的 C004 一致（lo=[4.6,-2,-.12] hi=[9.4,2,0]）。
+lp_k.bus.scene = [_Solid("C004", "floor",
+                         np.array([[4.6,-2,-.12],[9.4,-2,-.12],[9.4,2,-.12],[4.6,2,-.12],
+                                   [4.6,-2,0.0],[9.4,-2,0.0],[9.4,2,0.0],[4.6,2,0.0]], float),
+                         np.array([[0,1,2],[0,2,3],[4,6,5],[4,7,6],
+                                   [0,4,5],[0,5,1],[1,5,6],[1,6,2],
+                                   [2,6,7],[2,7,3],[3,7,4],[3,4,0]], int))]
 lp_k._call("stretch_axis", {"sids": ["C004"], "axis": 0, "anchor_side": "lo", "delta": 1.2},
            "加宽到 6.0（几何已改）")
 # 回传旧 bbox_hi（原始 4.8 宽），应触发 stale_fingerprint
@@ -537,7 +544,17 @@ check("纯 sid 回查不再触发 stale_fingerprint", len(stale_ev), 1)
 #     （量三个插脚、配三个凹槽），第 7 步起被连拒，最后交出一串 null。
 lp_r = mk_editloop()
 lp_r.phase = "EDIT"
-lp_r._call("load", {"path": "../pkg/AI-Geometry-Models/IFC/AI_Geometry_Input.ifc"}, "载入场景")
+# 同上：12 个 1×1×1 立方体充当 C001..C012，够走完「连续只读」的计数判定。
+lp_r.bus.scene = [
+    _Solid("C%03d" % (i + 1), "part",
+           np.array([[3.0 * i, 0, 0], [3.0 * i + 1, 0, 0],
+                     [3.0 * i + 1, 1, 0], [3.0 * i, 1, 0],
+                     [3.0 * i, 0, 1], [3.0 * i + 1, 0, 1],
+                     [3.0 * i + 1, 1, 1], [3.0 * i, 1, 1]], float),
+           np.array([[0,1,2],[0,2,3],[4,6,5],[4,7,6],
+                     [0,4,5],[0,5,1],[1,5,6],[1,6,2],
+                     [2,6,7],[2,7,3],[3,7,4],[3,4,0]], int))
+    for i in range(12)]
 for _i, _sid in enumerate(["C001", "C002", "C003", "C004", "C005"]):
     lp_r._call("select", {"items": [_sid]}, "只读第 %d 步" % (_i + 1))
 check("EDIT 里 5 步只读还没提醒",

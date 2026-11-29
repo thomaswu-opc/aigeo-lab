@@ -827,6 +827,7 @@ TypeError: Cannot read properties of undefined (reading 'toFixed')
 
 ```bash
 python viz/test_geom.py      # 14 项：分组连续、索引不越界、坐标误差 < 1e-4、gzip < 200 KB
+                             # ↑ 需要赛方模型包在 pkg/（其余几项不需要）
 node  viz/test_digest.mjs    # 6 项：摘要函数对少字段/空字段不崩
 node  viz/probe.mjs <url> "<expr>"   # CDP 读运行时状态（CDP_PORT 可改端口）
 node  viz/probe_marks.mjs    # marks 全链路：时间线 UI + 叠加组 + 焦点高亮 + 相机跟随

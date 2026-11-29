@@ -205,8 +205,10 @@ python viz/mkvideo.py                   # 出 docs/demo/demo.mp4 + demo.srt
 - [x] 本文档与 `README.md` 内的仓库/视频链接已替换为实际地址，无占位符残留；
 - [x] `git status` 干净，`runs/`、`variants/`、`pkg/` 没有被误提交；
       **`docs/demo/demo.mp4` 例外，它要入库**（14 MB，评委打开仓库就能看）；
-- [x] 干净目录 `git clone` → `pip install -r requirements.txt` → `bash reproduce.sh` 已验证可跑通
-      （模型包按 README 下载后放到 `pkg/`）；
+- [x] 干净目录 `git clone` 实测通过：`pip install -r requirements.txt`（仅 numpy + pillow）后，
+      `python selftest.py` 全过、`python test_orch.py` **125/125**（这两套**不需要模型包**，
+      已修掉测试里对赛方 IFC 的硬依赖）；`bash reproduce.sh` 需按 README 把模型放进 `pkg/`，
+      缺失时会打印下载地址后退出，不会跑到一半崩；
 - [x] 第 4 节「未完成」的每一条，都能在仓库里找到对应证据
       （`sandbox/runs/bench.md` 1.8/1.9 两节的失败模式与原始返回摘录）。
 
