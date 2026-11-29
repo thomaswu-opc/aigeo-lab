@@ -378,9 +378,9 @@ def s_replay(im, d, shot):
     im.paste(top.resize((w, h), Image.LANCZOS), (ix0, iy0))
 
     # 用细框圈出三处，比实心圆点更不挡字
-    boxes = [((330, 62, 1066, 86), (310, 56), "1"),
+    boxes = [((330, 62, 1066, 86), (1078, 74), "1"),
              ((396, 238, 456, 262), (466, 232), "2"),
-             ((1118, 70, 1492, 296), (1096, 58), "3")]
+             ((1118, 70, 1492, 296), (1502, 304), "3")]
     for (bx0, by0, bx1, by1), (nx, ny), num in boxes:
         d.rectangle((ix0 + bx0 * k, iy0 + by0 * k, ix0 + bx1 * k, iy0 + by1 * k),
                     outline=ACC, width=3)
@@ -529,7 +529,7 @@ def s_end(d, im):
         "hack26/",
         "├─ docs/SUBMISSION.md   完成度 / 未完成 / 后续",
         "├─ docs/video-script.md 本片逐镜脚本",
-        "├─ docs/demo/           快照与观测页导出",
+        "├─ docs/demo/           成片 demo.mp4 · 快照 · 观测页",
         "└─ sandbox/",
         "   ├─ agent/           编排 · 审层 · 账本",
         "   ├─ tools/           43 个算子（无题号）",
@@ -541,14 +541,15 @@ def s_end(d, im):
     ], size=21, gutter=False)
     panel(d, (980, 280, 1832, 880), fill=PANEL)
     d.text((1016, 306), "docs/SUBMISSION.md", font=mz(24), fill=MUT)
-    toc = ["1  一句话定位", "2  提交物入口", "3  架构与可信性", "4  完成度：22/36 = 61%",
-           "5  未完成 8 条（现象·根因·影响）", "6  后续计划：近期 / 中期 / 长期",
-           "7  three.js 快照实测", "8  提交前自检", "9  邮件正文"]
-    y = 356
+    toc = ["0  一句话定位", "1  提交物与入口", "2  架构：为什么答案可信",
+           "3  完成度：22/36 = 61%", "4  没做完的 8 条（现象·根因·影响）",
+           "5  之后打算完善什么", "6  三维快照实测结论", "7  视频怎么做的",
+           "8  仓库与权限", "9  提交前自检", "10 邮件正文草稿"]
+    y = 344
     for i, s in enumerate(toc):
-        col = ACC if s.startswith(("4", "5", "6")) else "#cfdae7"
-        d.text((1016, y), s, font=r(25) if i not in (3, 4, 5) else b(25), fill=col)
-        y += 56
+        col = ACC if s.startswith(("3", "4", "5")) else "#cfdae7"
+        d.text((1016, y), s, font=r(23) if i not in (3, 4, 5) else b(23), fill=col)
+        y += 46
     caption(d, "代码、任务卡、决策记录、复现脚本都在仓库；没做完的、怎么补、代价多大，写在提交说明里。")
     d.text((88, 916), "回复：hey@ctrlpath.co", font=mz(22), fill=MUT)
 
