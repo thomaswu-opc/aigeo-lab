@@ -224,6 +224,7 @@ PHASE_GOAL = {
 
 def _result_sids(out):
     """从任意工具返回里取出「被指认的对象」清单（items / solids / groups[].items / item）。
+
     用途：判断后来的某一步是不是**补齐了**某次失败当时缺的那几件东西。
     只认里层 dict 的 sid 字段，不猜结构 —— 认不出来的返回空集，宁可不消解。
     """
