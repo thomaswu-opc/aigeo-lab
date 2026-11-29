@@ -306,6 +306,12 @@ class LLMPolicy(Policy):
              % (ctx["phase"], ctx["turn"], ctx.get("budget_hard_left", 0))),
             "本阶段目标：" + ctx["goal"],
             "本阶段可用工具：" + ", ".join(ctx["tools"]),
+            # 规划阶段额外给全项目目录：EDIT_PLAN 的下发集合只有 plan_edit / advance_phase，
+            # 模型会据此判「项目没有这个能力」。T08 就是这样写下
+            # 「当前工具集没有连续碰撞检测」，而 sweep_rotate 一直在目录里。
+            # 标题里必须写明「本阶段不能调」，否则它会直接去调、白烧轮次。
+            ("全项目工具目录（本阶段不能调，只按它规划 checklist）：" + ", ".join(ctx["tools_catalog"])
+             if ctx.get("tools_catalog") else ""),
             "已唯一确定的角色：" + json.dumps(ctx["roles"], ensure_ascii=False),
             # 语义事实：每一步已确认的「参照物身份」结论（哪面墙是门墙、哪个是框）。
             # 这是从对象选择中拆解出来的 memory —— 过程可以压缩，结论不能丢。

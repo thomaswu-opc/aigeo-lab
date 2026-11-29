@@ -521,6 +521,14 @@ class Loop:
             "card": self.card_text,
             "model": self.model_path,
             "tools": [t["function"]["name"] for t in sch.tool_specs(only=allowed)],
+            # 规划阶段要看到**整个项目**的工具目录，否则会基于「看不见的能力」下结论。
+            # 实测 T08：进来时在 EDIT_PLAN，API 只发了 plan_edit / advance_phase / answer 三个
+            # 工具定义，它据此写进缺证理由「当前工具集没有连续碰撞检测能力」——
+            # 而 sweep_rotate 明明就在目录里，只是本阶段不放行。它没有说错，是它真的看不到。
+            # 这里只把名字作为文本给出（不改门控、不改 API 的下发集合），并在标题里说清
+            # 「本阶段不能调，规划时按它分解」，避免它以为现在就能调。
+            "tools_catalog": ([t["function"]["name"] for t in sch.tool_specs()]
+                              if self.phase == "EDIT_PLAN" else None),
             "steps": self.steps,
             "last": self.steps[-1] if self.steps else None,
             "roles": self.roles,
