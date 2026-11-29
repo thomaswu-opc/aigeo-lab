@@ -355,6 +355,40 @@ _SLIM_KEYS = ("sid", "d0", "d1", "d2",
 # 而原始值是 0.523074，容差若按 1e-6 算就会稳定判它编造（实测 T09 连拒三次、AUDIT_FAILED）。
 SLIM_ND = 3
 
+# 「噪声级」的下限：小于它的量在几何上没有意义（毫米是分辨率，1e-6 m³ 的残差只是浮点碎片）。
+_NOISE = 1e-6
+_ND_KEEP = 6
+
+
+def snap_number(v):
+    """把噪声级的浮点归零，其余压到 6 位小数。观察与审计数池**必须**共用这一个。
+
+    实测 T02：`sphere_region` 对「球完全在盒内」返回 `outside_volume=4e-09`，
+    模型把 `4e-09` 读成了 `4`，于是判「球在外面还有 4 m³，与 relation 矛盾」，
+    整轮 declare_insufficient。4e-9 m³ 是浮点碎片，显示成 0 才是它真正的含义。
+
+    只改观察、不改数池会造出新的误拒：模型照抄 0.0，而数池里是 4e-09，
+    审计按 1e-9 容差算「无法追溯」。两边都过这个函数，比较才有意义。
+    """
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return v
+    x = float(v)
+    if x != x or x in (float("inf"), float("-inf")):     # NaN / inf 原样留着，别装成 0
+        return v
+    if abs(x) < _NOISE:
+        return 0.0
+    r = round(x, _ND_KEEP)
+    return int(r) if abs(r - int(r)) < 1e-12 else r
+
+
+def _snap_deep(o):
+    """递归套 snap_number，返回新结构（不改工具原始返回）。"""
+    if isinstance(o, dict):
+        return {k: _snap_deep(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_snap_deep(v) for v in o]
+    return snap_number(o)
+
 
 def _slim_rows(rows, nd=None):
     """把一串实体指纹压成「一行一个实体」。只在原样塞不下时才用。
@@ -404,7 +438,7 @@ def observe(name, out, max_items=None, max_chars=None):
                 if "n" not in stats:
                     stats["n"] = len(out[key])
 
-    t = _trim(out)
+    t = _snap_deep(_trim(out))
     if isinstance(t, dict):
         notes = []
         for key in list(t):

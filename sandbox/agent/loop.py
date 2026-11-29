@@ -1692,17 +1692,19 @@ class Loop:
         self.L.append("diff_computed", {"n_changed": len(changed)})
 
     def _flatten_numbers(self, obj, out):
+        # 数值先过 sch.snap_number：观察里 4e-09 已经显示成 0，数池里若还留 4e-09，
+        # 模型照抄 0.0 就会被判「无法追溯」。两边同一把尺子，比较才有意义。
         if isinstance(obj, bool):
             return
         if isinstance(obj, (int, float)):
-            out.append(float(obj))
+            out.append(float(sch.snap_number(obj)))
         elif isinstance(obj, str):
             # 模型经常把数写成字符串（"18.75"），早先直接跳过 —— 于是「写成字符串」
             # 就成了绕过审计的口子。这里把它当数字收进来，只认纯粹的数。
             s = obj.strip().replace(",", "")
             try:
                 if s and (s[0] in "+-.0123456789"):
-                    out.append(float(s))
+                    out.append(float(sch.snap_number(float(s))))
             except ValueError:
                 pass
         elif isinstance(obj, dict):
