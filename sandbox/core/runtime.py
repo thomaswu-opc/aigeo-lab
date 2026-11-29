@@ -102,6 +102,9 @@ class Bus:
     def __init__(self, ledger, scene=None):
         self.ledger = ledger
         self.scene = scene or []
+        # load 时的初始快照（sid, name, P, F, src）：reset 原语靠它整体回滚。
+        # 放在总线上而不是工具里：快照的生命周期跟场景一样长，跟哪一次调用无关。
+        self.pristine = None
         # 场景代号：每次整体换场景/替换实体就 +1。指纹缓存把它算进键里 —— 只靠 id(S)
         # 不行：load 之后旧 Solid 被回收，新 Solid 可能**拿到同一个 id**，缓存于是返回
         # 上一个模型的指纹（实测：同进程里连读两个模型，第二个模型的椅子拿到了第一个的坐标）。

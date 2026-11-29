@@ -160,6 +160,146 @@ def test_ring_inside():
     check("截面", "错开的两环互不包含", ring_inside(apart, outer), False)
 
 
+def test_arg_sids():
+    """checklist 打勾靠「这次改的实体」—— 引用解析后是 dict 列表，必须取出 sid。
+
+    旧写法 `str(x) for x in v` 会把 {'sid': 'C017'} 原样转成字符串，跟清单里的
+    "C017" 对不上，于是 T05 做完编辑清单还是 0/19、emit 被门控连拒两次。
+    """
+    from agent.loop import _arg_sids
+
+    check("参数 sid", "指纹 dict 列表", _arg_sids({"sids": [{"sid": "C017"}, {"sid": "C004"}]}),
+          {"C017", "C004"})
+    check("参数 sid", "纯字符串列表", _arg_sids({"sids": ["C017"]}), {"C017"})
+    check("参数 sid", "单个 sid 键", _arg_sids({"sid": "C006"}), {"C006"})
+    check("参数 sid", "逗号串", _arg_sids({"sids": "C001, C002"}), {"C001", "C002"})
+    check("参数 sid", "引用串没解析", _arg_sids({"sids": "@chair.items"}), {"@chair.items"})
+
+
+def _box(sid, lo, hi):
+    import numpy as np
+
+    from tools.world import Solid
+
+    lo, hi = np.array(lo, float), np.array(hi, float)
+    P = np.array([[x, y, z] for x in (lo[0], hi[0])
+                  for y in (lo[1], hi[1]) for z in (lo[2], hi[2])], float)
+    # 顶点按 (x,y,z) 的 bit 排：0=lo,1=hi
+    F = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5),
+         (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6),
+         (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+    return Solid(sid, "box", P, np.array(F, int), "test")
+
+
+def _scene_bus(*solids):
+    led = Ledger(os.path.join(tempfile.mkdtemp(), "l.jsonl"))
+    b = Bus(led, scene=list(solids))
+    b.pristine = [(S.sid, S.name, S.P.copy(), S.F.copy(), S.src) for S in b.scene]
+    return b
+
+
+def test_scene_primitives():
+    """duplicate / reset：多副本与回滚。缺了它们，T05 的「三个独立的房间副本」没法做。"""
+    import tools.edit as E  # noqa: F401  注册工具
+    from core.runtime import TOOLS
+
+    b = _scene_bus(_box("C000", [0, 0, 0], [1, 1, 1]))
+    r = TOOLS["duplicate"]["fn"](b, ["C000"], 2)
+    check("副本", "复制两份", r["n"], 2)
+    check("副本", "场景里三件", len(b.scene), 3)
+    check("副本", "编号不撞", sorted(s.sid for s in b.scene), ["C000", "C001", "C002"])
+    lo, hi = b.scene[0].bbox()
+    lo2, hi2 = b.scene[1].bbox()
+    check("副本", "几何逐顶点相同", (lo2 - lo).tolist() + (hi2 - hi).tolist(), [0.0] * 6)
+    TOOLS["translate"]["fn"](b, ["C001"], [0.5, 0, 0])
+    lo3, _ = b.scene[1].bbox()
+    check("副本", "改副本不影响原件", round(float(lo3[0] - lo[0]), 9), 0.5)
+    rr = TOOLS["reset"]["fn"](b)
+    check("回滚", "回到一件", rr["restored"], 1)
+    check("回滚", "原件位置复原",
+          round(float(b.scene[0].bbox()[0][0]), 9), 0.0)
+
+
+def test_to_cylinder():
+    """方板 → 圆盘/圆环：横截面积必须**精确**等于给定值，壳体封闭且无翻面。"""
+    import math
+
+    import tools.edit as E  # noqa: F401
+    from core.runtime import TOOLS
+
+    b = _scene_bus(_box("C000", [0, 0, 0], [1.0, 1.0, 0.1]))
+    r = TOOLS["to_cylinder"]["fn"](b, "C000", area=0.64, segments=64)
+    c = r["cylinder"]
+    check("圆盘", "薄轴自动取 z", c["axis"], "z")
+    check("圆盘", "长度不变", round(c["length"], 6), 0.1)
+    check("圆盘", "体积 = 面积×长", round(r["volume_after"], 6), round(0.64 * 0.1, 6))
+    check("圆盘", "封闭", r["health_after"]["closed"], True)
+    check("圆盘", "无翻面", r["health_after"]["n_flipped_edges"], 0)
+    # 半径按「实际采样多边形」反算，而不是 πr²：64 边形内接圆只有圆的 99.9%
+    check("圆盘", "半径按采样面积反算",
+          abs(c["radius"] - math.sqrt(0.64 / (0.5 * 64 * math.sin(2 * math.pi / 64)))) < 1e-9, True)
+
+    b2 = _scene_bus(_box("C000", [0, 0, 0], [1.0, 1.0, 0.1]))
+    r2 = TOOLS["to_cylinder"]["fn"](b2, "C000", area=0.64, hollow_area=0.16, segments=64)
+    check("圆环", "材料体积", round(r2["volume_after"], 6), round((0.64 - 0.16) * 0.1, 6))
+    check("圆环", "内径 > 0", r2["cylinder"]["inner_diameter"] > 0, True)
+    check("圆环", "封闭", r2["health_after"]["watertight"], True)
+
+    # 面积给错量级（圆比原板大 1.5 倍以上）要直接报错，不能悄悄生成一个更大的件
+    b3 = _scene_bus(_box("C000", [0, 0, 0], [1.0, 1.0, 0.1]))
+    try:
+        TOOLS["to_cylinder"]["fn"](b3, "C000", area=4.0)
+        bad = "没报错"
+    except ValueError:
+        bad = "报错"
+    check("圆盘", "面积量级不对时拒绝", bad, "报错")
+
+
+def test_card_fields():
+    """卡面字段表解析：只认表格第一格的反引号标识符，正文里的编号不算字段。"""
+    from agent.loop import card_field_groups
+
+    card = ("| 键 | 值 |\n|---|---|\n"
+            "| `a` / `b` | 数 |\n"
+            "| `c`（含 `d` 也一样） | 数 |\n")
+    check("卡面", "两行三键", card_field_groups(card), [["a", "b"], ["c", "d"]])
+    check("卡面", "正文反引号不算", card_field_groups("说明：`C017` 这件是椅子"), [])
+    check("卡面", "没有表", card_field_groups(""), [])
+
+
+def test_audit_card_keys():
+    """卡面点名的键缺了就拒 —— T04 有一轮只交三个计数也判了 OK。"""
+    from agent.loop import Loop
+
+    led = Ledger(os.path.join(tempfile.mkdtemp(), "l.jsonl"))
+    card = "| 键 | 值 |\n|---|---|\n| `a` / `b` | 数 |\n"
+    lp = Loop(Bus(led), led, policy=None, card_text=card, card_path="x",
+              model_path="x", max_turns=8)
+    lp.results["x"] = {"v": 1.0, "w": 2.0}
+    lp.phase = "REPORT"
+    lp._audit("s9", {"values": {"a": 1.0}, "evidence": ["x"]})
+    check("卡面审计", "缺键被拒", lp.answer is None, True)
+    check("卡面审计", "报出了缺哪个键",
+          any("b" in p and "答案字段名" in p for p in
+              [s.get("obs", "") for s in lp.steps if s.get("tool") == "answer"]), True)
+
+    lp2 = Loop(Bus(led), led, policy=None, card_text=card, card_path="x",
+               model_path="x", max_turns=8)
+    lp2.results["x"] = {"v": 1.0, "w": 2.0}
+    lp2.phase = "REPORT"
+    lp2._audit("s9", {"values": {"a": 1.0, "b": 2.0}, "evidence": ["x"]})
+    check("卡面审计", "键齐放行", bool(lp2.answer), True)
+
+    # 确实量不出来的项，写进 unknowns 点名就不算交付不全
+    lp3 = Loop(Bus(led), led, policy=None, card_text=card, card_path="x",
+               model_path="x", max_turns=8)
+    lp3.results["x"] = {"v": 1.0}
+    lp3.phase = "REPORT"
+    lp3._audit("s9", {"values": {"a": 1.0}, "evidence": ["x"],
+                      "unknowns": ["b 缺：没有能给出该量的工具"]})
+    check("卡面审计", "unknowns 点名后放行", bool(lp3.answer), True)
+
+
 if __name__ == "__main__":
     test_resolve()
     test_result_sids()
@@ -169,5 +309,10 @@ if __name__ == "__main__":
     test_audit_null()
     test_scope_labels()
     test_ring_inside()
+    test_arg_sids()
+    test_scene_primitives()
+    test_to_cylinder()
+    test_card_fields()
+    test_audit_card_keys()
     print("\n%s" % ("全部通过" if FAILED == 0 else "%d 项失败" % FAILED))
     sys.exit(1 if FAILED else 0)

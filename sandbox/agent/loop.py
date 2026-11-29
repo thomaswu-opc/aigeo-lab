@@ -85,6 +85,30 @@ STRUCT_TOOLS = {"select", "pick", "clusters", "principal_frame", "parts", "profi
                 "pockets", "levels", "openings", "assembly", "merge", "gaps", "contains"}
 
 
+def card_field_groups(card_text):
+    """从任务卡的「答案字段名」表里抽出必须出现的键，按行分组。
+
+    为什么不把这套键写死在代码里：键名是任务卡的一部分，不是编排层的知识。
+    卡片改了、加了新题，这里跟着走；编排层永远不认识「这台机器要交哪些量」。
+    只认表格行第一格里用反引号括起来的标识符 —— 正文里的 `C017` 这种不是字段。
+
+    返回 [[key,...], ...]：一行一组。组内是同一类输出（如「三个位置的距门距离」），
+    审计报缺口时按组说话，比甩一串散键更容易让人补齐。
+    """
+    groups = []
+    for line in (card_text or "").splitlines():
+        s = line.strip()
+        if not s.startswith("|"):
+            continue
+        cells = s.split("|")
+        if len(cells) < 3:            # 至少要「| 第一格 | 第二格 |」两格内容
+            continue
+        keys = re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", cells[1])
+        if keys:
+            groups.append(keys)
+    return groups
+
+
 def _out_fp(obs):
     """返回内容指纹：去掉编排层追加的引导字段后再哈希。"""
     if not obs:
@@ -133,7 +157,10 @@ PHASE_TOOLS = {
                  "collide", "sweep_rotate", "sweep_translate", "profile", "pockets", "levels",
                  "proj_area", "fit_sphere", "solve_section_height", "calc", "angle",
                  "openings", "assembly", "sphere_region", "contact_area"},
-    "EDIT":     {"translate", "stretch_axis", "cut_plane", "rotate_axis", "reopen_round", "emit",
+    "EDIT":     {"translate", "stretch_axis", "cut_plane", "rotate_axis", "reopen_round",
+                 # 场景级：多份副本（T05「三个独立的房间副本」）、回滚到初始状态、
+                 # 方板改圆柱/圆环（T06 方玻璃→圆玻璃、方窗框→圆窗框）
+                 "duplicate", "reset", "to_cylinder", "emit",
                  "mesh_health", "footprint", "clearance", "opening_edge", "segment",
                  "select", "pick", "merge", "section", "distance", "gaps", "contains",
                  # 改的过程中要能随时回看形状和碰撞，否则只能「改完再赌一次」
@@ -155,7 +182,9 @@ PHASE_TOOLS = {
 }
 
 # 会改变几何的工具。一旦调用，所有「同参数 = 同结果」的缓存与重复判定都必须失效。
-EDIT_TOOLS = {"translate", "stretch_axis", "cut_plane", "rotate_axis"}
+# duplicate / reset / to_cylinder 也算：它们改的是场景或实体本身，不是量一次就完的只读动作。
+EDIT_TOOLS = {"translate", "stretch_axis", "cut_plane", "rotate_axis",
+              "reopen_round", "duplicate", "reset", "to_cylinder"}
 
 PHASE_GOAL = {
     "SURVEY": "把模型读进来并弄清它由几个互不相连的部分组成。必须先完成，否则后面所有 sid 都无从谈起。",
@@ -165,7 +194,7 @@ PHASE_GOAL = {
                 "不要靠「看着像」选一个。",
     "MEASURE": "对已定角色的实体做题目要求的测量，拿到带见证物的数值。",
     "EDIT_PLAN": "写层规划：先用 plan_edit 把主任务卡按 EDIT 工具白名单（translate/stretch_axis/"
-                 "cut_plane/rotate_axis/reopen_round + emit）分解成 checklist，"
+                 "cut_plane/rotate_axis/reopen_round/duplicate/reset/to_cylinder + emit）分解成 checklist，"
                  "每项写明「对哪个 sid、用哪个工具、改什么量、目标值是多少」；最后一项必须是 emit。"
                  "规划完 advance_phase 进 EDIT 逐项执行。禁止在这一阶段改几何——动手是 EDIT 的活。",
     "VERIFY": "读 DIFF 给出的「改了什么」结论，对照任务卡判断改得对不对："
@@ -173,7 +202,9 @@ PHASE_GOAL = {
               "发现问题就退回 EDIT（写层）或 IDENTIFY（读层判据错），而不是改数字。"
               "编排层会把 DIFF 的 diff 报告注入本轮上下文，直接引用即可。",
     "EDIT": "按任务卡改动几何：translate 整体平移 / rotate_axis 绕指定轴旋转 / "
-            "stretch_axis 沿轴分段重映射（加宽、拉高）/ cut_plane 平面切割并封口。"
+            "stretch_axis 沿轴分段重映射（加宽、拉高）/ cut_plane 平面切割并封口 / "
+            "reopen_round 把方洞改成同面积圆洞 / to_cylinder 把方板改成圆盘或圆环 / "
+            "duplicate 复制出多份副本（要几个位置各自独立时）/ reset 回到读入时的初始状态。"
             "每步都会返回改动前后的可核对量。改完必须 emit 落盘。"
             "纯测量任务（题目没有改动几何的要求）也会走到这一阶段，编排层会自动 pass 占位，"
             "你只需 advance_phase 进入 DIFF；不要为了「待在这一阶段」去动一下模型。",
@@ -193,7 +224,6 @@ PHASE_GOAL = {
 
 def _result_sids(out):
     """从任意工具返回里取出「被指认的对象」清单（items / solids / groups[].items / item）。
-
     用途：判断后来的某一步是不是**补齐了**某次失败当时缺的那几件东西。
     只认里层 dict 的 sid 字段，不猜结构 —— 认不出来的返回空集，宁可不消解。
     """
@@ -215,6 +245,39 @@ def _result_sids(out):
                 if isinstance(m, dict) and m.get("sid"):
                     got.add(m["sid"])
     return got
+
+
+def _arg_sids(args):
+    """从**已解析**的调用参数里取出被指的 sid 集合（sid / sids 两个键）。
+
+    为什么必须专门写：checklist 打勾靠「这次改的实体」和清单项的 sids 有没有交集。
+    早期实现是 `sids_now.update(str(x) for x in v)`，模型用 `@chair.items` 传参时，
+    解析结果是 `[{"sid":"C017",...}]`，str(dict) 得到的是 `{'sid': 'C017'}` 这种字符串，
+    跟清单里的 "C017" 一个都对不上 —— 于是 T05 做完一步编辑、清单仍是 0/19，
+    emit 被门控连拒两次，整题只能交「尚未在副本上平移」。
+    """
+    out = set()
+
+    def take(v):
+        if isinstance(v, str):
+            for tok in re.split(r"[\s,\[\]]+", v.strip()):
+                tok = tok.strip("\"'")
+                if tok:
+                    out.add(tok)
+        elif isinstance(v, dict):
+            if v.get("sid"):
+                out.add(str(v["sid"]))
+            else:
+                take(v.get("sids") or v.get("items") or [])
+        elif isinstance(v, (list, tuple, set)):
+            for x in v:
+                take(x)
+
+    if isinstance(args, dict):
+        for k in ("sid", "sids"):
+            if k in args:
+                take(args[k])
+    return out
 
 
 def _resolve_reason(f, name, want, n, cur_sids, phase):
@@ -315,6 +378,9 @@ class Loop:
         # emit 硬门控的拒绝计数：清单未完成占比高时拒 emit，最多拒 EMIT_GATE_MAX 次后放行，
         # 防止"清单没做完就交卷"变成死锁。
         self._emit_gate_rejects = 0
+        # 上一次成功落盘时清单打了几项：多产物任务（每个位置一个文件）靠它判
+        # 「这次 emit 之后有没有新干活」，而不是拿整体完成率拦中间产物。
+        self._done_at_emit = 0
         # EDIT 内的 edit 工具签名计数：同一 (tool, sids, delta) 重复 ≥2 次判空转，
         # 打断并提示回到 checklist 下一个未完成项。这是防「左挪 1mm 右挪 1mm」死循环的核心。
         self._edit_sigs = {}
@@ -333,6 +399,10 @@ class Loop:
         self._free = 0              # 已退还的轮次数（重复只读调用不烧预算）
         self._null_rejects = 0      # 「量到了却填 null / 占位符」被拒的次数（最多 2 次，防死锁）
         self._draft_rejects = 0     # 第五道「有数没整理进 values」被拒的次数（与上一条各算各的）
+        # 第六道「卡面键不齐」被拒的次数。与上两条分开计：共用一个额度时，
+        # 先触发的那条会把另一条的额度吃掉，等于只有一条真正生效（第五道就是这么来的）。
+        self._cardkey_rejects = 0
+        self.card_fields = card_field_groups(card_text)
         # 审计总拒绝上限：真正该卡住重试的是**预算**，不是次数。固定 3 次会把「已经在一版一版
         # 收敛」的答案判死（2026-11-29 T03：每轮被拒集合 6→4→2 项，却只用掉 41/180 轮）。
         # 留这个绝对上限只为防「改一版退半步」的死循环，正常跑不到。
@@ -351,6 +421,12 @@ class Loop:
         self.forced = 0             # 代为推进的次数（进报告，不藏）
         self._spin = 0              # 连续「没有带回新东西」的步数（换皮重问、命中缓存都算）
         self._readonly_in_edit = 0  # EDIT 里连续只读的步数（一直不动手就提醒 emit）
+        # EDIT 空转硬拒：软提醒给过一次之后（连续 6 步只读），只读调用不再执行。
+        # 实测 T10 进 EDIT 后 85 轮全花在 select/profile 上，提醒写了但没人听 ——
+        # 提示只是建议，拒绝才是约束。上限 4 次：拒到底会让整题卡死在这里，
+        # 拒 4 次之后放行（继续软的提醒），保证最坏情况下还能退化成原来的行为。
+        self._edit_ro_hard = 6
+        self._edit_ro_rejects = 0
         self.role_evidence = []     # 每个「唯一命中」角色附带的判据反例覆盖
         self.families = {}          # 洞口族：族 id -> {wall, facts, label_scope}（审计依据）
         self.assembly_steps = []    # 算出族的那些步骤 id（语义标签必须引用它们）
@@ -613,7 +689,15 @@ class Loop:
             total_n = len(self.edit_checklist)
             # emit 本身是清单最后一项，扣掉后剩下的"该做的活"
             work_n = max(0, total_n - 1)
-            if work_n > 0 and done_n < work_n * 0.5 and self._emit_gate_rejects < 2:
+            # 多份产物的任务（清单里有 ≥2 个 emit，如「三个位置各一个文件」）不能用
+            # 「整体完成一半」当门槛：做完第一份就落盘是题目要求的动作，拦下来等于
+            # 不许交中间产物。这类清单改用「自上次落盘以来有没有新改动」判。
+            n_emit = sum(1 for it in self.edit_checklist if it.get("tool") == "emit")
+            if n_emit >= 2:
+                need = 1 if done_n > self._done_at_emit else work_n * 0.5
+            else:
+                need = work_n * 0.5
+            if work_n > 0 and done_n < need and self._emit_gate_rejects < 2:
                 self._emit_gate_rejects += 1
                 pending = [i for i in range(total_n) if i not in self._edit_done]
                 pend_desc = "、".join("%s(sids=%s)" % (self.edit_checklist[i]["tool"],
@@ -774,6 +858,29 @@ class Loop:
             # 若用 turn 当编号，退还后会生成重复的 s12，证据引用会静默指向另一条。
             self._sid_n += 1
             sid = "s%d" % self._sid_n
+
+        # EDIT 空转硬拒：软提醒（每 6 步一次）写进观察之后，只读调用就不再执行。
+        # 判定放在 resolve 之前 —— 参数写错也照样拒，因为问题不是参数，是「这时不该量」。
+        if (self.phase == "EDIT" and name not in EDIT_TOOLS and name != "emit"
+                and self._readonly_in_edit >= self._edit_ro_hard
+                and self._edit_ro_rejects < 4):
+            self._edit_ro_rejects += 1
+            left = 4 - self._edit_ro_rejects
+            obs = ("本次 %s 调用没有执行：你在 EDIT 阶段已连续 %d 步只做只读调用，几何一次没改。"
+                   "这一阶段只认两类动作 —— 编辑工具（translate / stretch_axis / rotate_axis / "
+                   "cut_plane / reopen_round / duplicate / reset / to_cylinder）或 emit 落盘。"
+                   "先把该改的改掉，改完再量；再量也量不出新东西。"
+                   "（第 %d 次硬拒，再拒 %d 次会放行，但继续量下去这题不会变好。）"
+                   % (name, self._readonly_in_edit, self._edit_ro_rejects, left))
+            self.steps.append({"id": sid, "phase": self.phase, "tool": name,
+                               "args": _short(args, 200), "why": why,
+                               "rejected": True, "why_rejected": "EDIT 里连续只读",
+                               "obs": obs})
+            self.L.append("edit_ro_reject", {"step": sid, "tool": name,
+                                             "readonly_streak": self._readonly_in_edit,
+                                             "n": self._edit_ro_rejects})
+            # 不退轮：拒绝要真的花掉一轮，预算压力才会把它推回编辑/落盘。
+            return
         self.bus.notes = []
         try:
             args = self.bus.resolve(args, self.results, self.tool_of)
@@ -1165,14 +1272,9 @@ class Loop:
             # checklist 打勾：编辑动作匹配到某一项（tool 相同 + sids 有交集）就标记完成。
             if self.phase == "EDIT":
                 sids_now = set(_result_sids(out) if isinstance(out, dict) else [])
-                # 从 args 里再兜底取 sids（有些工具 out 不含 sid 列表）
-                a_ = args if isinstance(args, dict) else {}
-                for k in ("sid", "sids"):
-                    v = a_.get(k)
-                    if isinstance(v, str):
-                        sids_now.add(v)
-                    elif isinstance(v, (list, tuple)):
-                        sids_now.update(str(x) for x in v)
+                # 从（已解析的）args 里再兜底取 sids：不是每个工具的返回都带 sid 列表
+                # （translate 返回 {moved:[...]}、to_cylinder 只回一个 sid）。
+                sids_now |= _arg_sids(args)
                 sig = (name, frozenset(sids_now))
                 self._edit_sigs[sig] = self._edit_sigs.get(sig, 0) + 1
                 # checklist 打勾（只勾第一项匹配的未完成项）
@@ -1205,6 +1307,8 @@ class Loop:
                                                      "count": self._edit_sigs[sig]})
         if name == "emit" and isinstance(out, dict) and out.get("path"):
             self.emitted.add(out["path"])
+            # 记下本次落盘时完成了多少项：下次 emit 用它判断「中间产物」还是「空转再落一次」
+            self._done_at_emit = len(self._edit_done)
             # emit 是 checklist 的最后一项，但 agent 常做完一部分就落盘（实测 T06 做完 8/13
             # 项就 emit，跳过 5.4 那一步 → 答案 net_width_54_m=null）。软提示，不硬拦：
             # 清单里有的项可能确实做不了，硬拦会变成死锁；但要让 agent 自己看到"还差哪几项"。
@@ -1937,6 +2041,25 @@ class Loop:
 
         problems = list(dict.fromkeys(problems))[:8]
 
+        # 第六道：**卡面点名的键不齐**。前五道拦的是「没交/交的是空壳」，
+        # 这一道拦「只交了一部分就喊完成」——T04 有一轮只交 room_count/furniture_count/
+        # door_count 三个计数、其余全缺，前五道全放行（非空、不全 null、有实质、不是纯 note、
+        # claims 非空），于是 status=OK 而题目要求的答案一个都没给。
+        # 判据直接来自任务卡表格（card_field_groups），编排层不认识任何具体字段名。
+        # 给模型两条出口：把键补上，或把缺的那项写进 unknowns 点名说明缺什么。
+        if (self.card_fields and self._cardkey_rejects < 2
+                and isinstance(_vals, dict) and _vals):
+            miss = self._missing_card_keys(ans)
+            if miss:
+                self._cardkey_rejects += 1
+                problems.append(
+                    "任务卡「答案字段名」表点名的这些键在答案里没有：%s。"
+                    "这是交付不全，不是数值错误 —— 已经量到的按卡上的键名填进去"
+                    "（每个数要有工具出处）；确实量不到的，把该键写进 unknowns 并说明缺哪一步，"
+                    "不要只是不写。%s"
+                    % ("、".join(miss[:12]),
+                       ("可用的数：\n" + self._draft_board(limit=6)) if self._has_numbers() else ""))
+
         if problems:
             self.audit_rejects += 1
             self.L.append("audit_reject", {"step": sid, "problems": problems,
@@ -1959,6 +2082,41 @@ class Loop:
                                           "unknowns": len(ans.get("unknowns") or [])})
 
     # ------------------------------------------------------------ 收尾
+
+    def _missing_card_keys(self, ans):
+        """答案里缺了任务卡点名的哪些键。
+
+        认几个出处，任一命中就算「有」：
+          ① values 顶层键；② values 里一层嵌套 dict 的键（模型常把某项打包成子对象）；
+          ③ 答案对象自带的顶层字段（unknowns 这类不在 values 里的）；
+          ④ unknowns 的文字里点到了这个键 —— 「确实量不出来、缺哪一步」是诚实交代，
+             不该因为没把键写进 values 就被判成交付不全；
+          ⑤ evidence 里点到的同名字段不算（那是步骤，不是结论）。
+        """
+        if not self.card_fields:
+            return []
+        vals = ans.get("values") if isinstance(ans.get("values"), dict) else {}
+        have = set()
+
+        def walk(d, depth=0):
+            if not isinstance(d, dict):
+                return
+            for k, v in d.items():
+                if isinstance(k, str):
+                    have.add(k)
+                if depth < 1 and isinstance(v, dict):
+                    walk(v, depth + 1)
+
+        walk(vals)
+        have |= {k for k in ans if isinstance(k, str)}
+        unknown_blob = json.dumps(ans.get("unknowns") or [], ensure_ascii=False)
+        miss = []
+        for grp in self.card_fields:
+            for k in grp:
+                if k in have or k in unknown_blob:
+                    continue
+                miss.append(k)
+        return miss
 
     def _audit_retry_left(self):
         """审计判不合格后，还值不值得再让它改一版。

@@ -518,12 +518,21 @@ check("EDIT 里 5 步只读还没提醒",
 lp_r._call("select", {"items": ["C006"]}, "只读第 6 步")
 check("EDIT 里连续 6 步只读触发提醒",
       len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 1)
-# 第 7~11 步不重复喊同一句（每 6 步才提一次，否则变噪声）
-for _i, _sid in enumerate(["C007", "C008", "C009", "C010", "C011"]):
+# 提醒过一次之后，只读调用不再执行（硬拒，最多 4 次）——提示只是建议，拒绝才是约束。
+# 硬拒不退轮、也不加只读计数，所以这段时间里不会再刷第二次提醒。
+for _i, _sid in enumerate(["C007", "C008", "C009", "C010"]):
     lp_r._call("select", {"items": [_sid]}, "只读第 %d 步" % (_i + 7))
-check("第 7~11 步不重复提醒",
+check("第 7~10 步被硬拒",
+      len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"]), 4)
+check("硬拒的调用确实没执行",
+      lp_r.steps[-1].get("rejected") is True, True)
+check("硬拒期间不刷第二次提醒",
       len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 1)
-lp_r._call("select", {"items": ["C012"]}, "只读第 12 步")
+# 4 次拒完之后放行（防死锁）：计数继续涨，涨到 12 再提醒一次。
+# 每次换一个 sid，否则会被「同参数重复调用」的缓存路径接住、根本不执行。
+for _i, _sid in enumerate(["C011", "C012", "C013", "C014", "C015", "C016"]):
+    lp_r._call("select", {"items": [_sid]}, "放行后再只读 %d" % (_i + 1))
+check("放行后调用不再被拒", bool(lp_r.steps[-1].get("rejected")), False)
 check("第 12 步再提醒一次",
       len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 2)
 # 一旦真的动手改几何，计数要清零（几何变了，之前的只读不算数）

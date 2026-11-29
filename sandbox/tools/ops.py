@@ -51,6 +51,10 @@ def _items(bus, items):
 def t_load(bus, path, keep_metadata=False):
     solids, meta = world.load(path, keep_names=keep_metadata)
     bus.scene = solids
+    # 初始快照：reset 靠它回到「刚读进来」那一刻。只存数组副本，不存 Solid 实例 ——
+    # 编辑走的是「换实例」路径（_replace），旧实例随时可能被回收；留着实例等于留着一份
+    # 会被后续代码误改的引用。
+    bus.pristine = [(S.sid, S.name, S.P.copy(), S.F.copy(), S.src) for S in solids]
     if hasattr(bus, "touch"):
         bus.touch()
     items = []

@@ -15,6 +15,7 @@
 import json
 import math
 import os
+import re
 
 import numpy as np
 
@@ -347,6 +348,32 @@ def _flatten_sids(sids):
 
 def _sids(bus, sids):
     return [_get(bus, x) for x in _flatten_sids(sids)]
+
+
+def _next_sid(bus, prefix=None):
+    """场景里下一个空闲编号（沿用现有前缀，如 C020 → C021）。
+
+    为什么不像 parts 那样用 `C017.1`：点号在引用语法 `@步骤.字段[3]` 里是分隔符，
+    带点的 sid 一旦被写进引用就会解析成「C017 的第 1 个字段」，报错信息还会指向
+    一个不存在的字段。顺序编号没有这个问题，也更便于 emit 之后按顺序重新编号。
+    """
+    mx, pref = 0, prefix
+    for s in bus.scene:
+        m = re.match(r"^([A-Za-z]+)(\d+)$", str(s.sid))
+        if not m:
+            continue
+        if pref is None:
+            pref = m.group(1)
+        if m.group(1) == pref:
+            mx = max(mx, int(m.group(2)))
+    return "%s%03d" % (pref or "D", mx + 1)
+
+
+def _drop_descache(bus):
+    bus.touch()
+    cache = getattr(bus, "_descache", None)
+    if cache is not None:
+        cache.clear()
 
 
 def _f(v):
@@ -863,3 +890,227 @@ def t_reopen_round(bus, sid, center, area, segments=48):
                         "axis_in_plane": ["xyz"[ku], "xyz"[kv]], "axis_thin": "xyz"[k]},
             "plate": {"bbox": [_f(lo), _f(hi)], "size": [round(float(x), 9) for x in d]},
             "health_before": h0, "health_after": h1, "n_tri": int(len(S.F))}
+
+
+# ================================================================ 场景级原语
+# duplicate / reset 不是「改几何」，是「改场景」：前者让同一份几何出现多份副本，
+# 后者把场景整体退回读入那一刻。任务卡里出现「用三个独立的房间副本」「在副本上验证」
+# 这类要求时，缺了它们，agent 只能把同一份模型挪来挪去 —— 挪到第二个位置时，
+# 第一个位置的证据已经被自己毁掉了，于是只能交「尚未在副本上平移」。
+# 两者都不认识任何任务：谁都可以复制，谁都可以回滚。
+
+
+@tool("duplicate",
+      "把一组实体整体复制成新的独立实体：几何深拷贝、位置不变、原实体保留。"
+      "返回每个原编号对应的新编号。用于「同一份模型需要多份副本、每份各自改动」。",
+      {"sids": "list 要复制的实体 sid 列表（或单个 sid）",
+       "n": "int 复制几份（默认 1，上限 8）"},
+      pre="实体已加载；n ≥ 1",
+      degrade="复制只做刚体拷贝（不改位置、不改形状）；要复制后各自平移，复制完再用 translate 分别移动",
+      returns="{copies:[{copy, map{原sid:新sid}, sids[], bbox}], n, n_new, next_sid}",
+      unit="m")
+def t_duplicate(bus, sids, n=1):
+    src = _sids(bus, sids)
+    if not src:
+        raise ValueError("sids 为空：要复制哪些实体？传 sid 列表或 @步骤.items 引用")
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        n = 1
+    n = max(1, min(n, 8))
+    lo0 = np.min([S.bbox()[0] for S in src], axis=0)
+    hi0 = np.max([S.bbox()[1] for S in src], axis=0)
+    copies = []
+    for c in range(n):
+        mp = {}
+        for S in src:
+            sid_new = _next_sid(bus)
+            sub = Solid(sid_new, "%s#copy%d" % (S.name or S.sid, c + 1),
+                        S.P.copy(), S.F.copy(), (S.src or "?") + "+dup")
+            bus.scene.append(sub)
+            mp[S.sid] = sid_new
+        sub_solids = [s for s in bus.scene if s.sid in set(mp.values())]
+        lo = np.min([s.bbox()[0] for s in sub_solids], axis=0)
+        hi = np.max([s.bbox()[1] for s in sub_solids], axis=0)
+        copies.append({"copy": c + 1, "map": mp, "sids": list(mp.values()),
+                       "bbox": [_f(lo), _f(hi)]})
+    _drop_descache(bus)
+    return {"copies": copies, "n": len(copies), "n_new": len(copies) * len(src),
+            "source_bbox": [_f(lo0), _f(hi0)], "next_sid": _next_sid(bus),
+            "note": "副本几何与原实体逐顶点相同；后续对副本的任何编辑都不影响原实体。"
+                    "副本编号是新分配的，可以用 copies[k].sids 里的编号引用。"}
+
+
+@tool("reset",
+      "把整个场景恢复到 load 时的初始状态：撤销本次运行里所有编辑与复制，sid 与几何都回到读入那一刻。"
+      "用于「同一份原始模型上试多套改法」——不必重新 load 就能回到干净状态。",
+      {},
+      pre="本次运行已经 load 过（有初始快照）",
+      degrade="只回滚内存场景，已 emit 到磁盘的文件不受影响（它们是当时的证据，不该被抹掉）",
+      returns="{restored, sids[], note}",
+      unit="m")
+def t_reset(bus):
+    pr = getattr(bus, "pristine", None)
+    if not pr:
+        raise ValueError("没有初始快照：本次运行还没 load 过模型，无从回滚")
+    bus.scene = [Solid(sid, name, P.copy(), F.copy(), src) for sid, name, P, F, src in pr]
+    _drop_descache(bus)
+    return {"restored": len(bus.scene), "sids": [s.sid for s in bus.scene],
+            "note": "场景已回到 load 时的状态：此前的编辑与 duplicate 出的副本都已撤销，"
+                    "编号与几何与初始一致。已落盘的文件不受影响。"}
+
+
+def _cyl_ring_mesh(seg, r_out, r_in, k, k0, k1, cu, cv, ku, kv):
+    """沿 k 轴、轴线过 (cu,cv) 的圆柱（r_in=0）或圆环网格。
+
+    顶点按 (u, v, k) 三个世界轴分量摆放；整体朝向由调用方按有符号体积统一翻面，
+    所以这里只管拓扑闭合，不必操心 (ku,kv,k) 是不是右手序。
+    """
+    seg = max(8, int(seg))
+    angs = np.arange(seg, dtype=float) * (2.0 * np.pi / seg)
+    cos, sin = np.cos(angs), np.sin(angs)
+    P, F = [], []
+
+    def pt(r, i, kk):
+        p = np.zeros(3)
+        p[ku] = cu + r * cos[i]
+        p[kv] = cv + r * sin[i]
+        p[k] = kk
+        return p
+
+    ao = [len(P) + i for i in range(seg)]
+    P.extend(pt(r_out, i, k0) for i in range(seg))
+    bo = [len(P) + i for i in range(seg)]
+    P.extend(pt(r_out, i, k1) for i in range(seg))
+    for i in range(seg):
+        j = (i + 1) % seg
+        # 外壁朝外：t × k 指向轴外（t 是逆时针切向）
+        F.append((ao[i], ao[j], bo[j]))
+        F.append((ao[i], bo[j], bo[i]))
+    if r_in > 1e-9:
+        ai = [len(P) + i for i in range(seg)]
+        P.extend(pt(r_in, i, k0) for i in range(seg))
+        bi = [len(P) + i for i in range(seg)]
+        P.extend(pt(r_in, i, k1) for i in range(seg))
+        for i in range(seg):
+            j = (i + 1) % seg
+            F.append((ai[i], bi[i], bi[j]))      # 内壁朝轴心（法向与外壁相反）
+            F.append((ai[i], bi[j], ai[j]))
+            F.append((bi[i], bo[i], bo[j]))      # k1 端面环带，法向 +k
+            F.append((bi[i], bo[j], bi[j]))
+            F.append((ai[i], ai[j], ao[j]))      # k0 端面环带，法向 -k
+            F.append((ai[i], ao[j], ao[i]))
+    else:
+        # r=0 时 pt() 本身就落在轴线上（cu,cv），不需要单独算圆心
+        ca = len(P)
+        P.append(pt(0.0, 0, k0))
+        cb = len(P)
+        P.append(pt(0.0, 0, k1))
+        for i in range(seg):
+            j = (i + 1) % seg
+            F.append((cb, bo[i], bo[j]))         # k1 端面扇，法向 +k
+            F.append((ca, ao[j], ao[i]))         # k0 端面扇，法向 -k
+    return np.array(P, float), np.array(F, int)
+
+
+@tool("to_cylinder",
+      "把一个轴对齐的板/块整体换成同轴圆柱（圆盘），或给 hollow_area 时换成圆环："
+      "横截面积由 area 给定（半径由它反算，不靠近似），沿该轴的长度与轴向位置不变。"
+      "用于「方玻璃改圆玻璃」「方窗框改圆窗框」「方形洞口盒改圆柱洞口」。",
+      {"sid": "str 目标实体（轴对齐的板/块）",
+       "area": "float 目标横截面积 m²（实心圆盘就是截面面积；圆环是外圆面积）",
+       "hollow_area": "float 可选，内圆孔面积 m²；给了就是圆环（窗框），不给就是实心",
+       "axis": "int 可选 圆柱轴 0/1/2；省略时取该实体包围盒最薄的那根轴",
+       "center": "list 可选 [x,y,z]，轴线通过的平面位置（只取横截面两轴，轴向位置仍由实体包围盒定）",
+       "segments": "int 圆的边数（默认 64，越大越接近理想圆）"},
+      pre="实体是轴对齐的板/块；hollow_area 必须小于 area",
+      degrade="只做「整件换成圆柱/圆环」，不保留原件的非圆轮廓细节；需要保留则应改用 cut_plane 系列",
+      returns="{sid, cylinder{axis, length, radius, diameter, area, hollow_radius, inner_diameter}, "
+              "volume_before, health_after, n_tri}",
+      unit="m / m² / m³")
+def t_to_cylinder(bus, sid, area, hollow_area=None, axis=None, center=None, segments=64):
+    S = _get(bus, sid)
+    lo, hi = S.bbox()
+    d = hi - lo
+    if isinstance(axis, str) and axis.strip().lower() in ("x", "y", "z"):
+        axis = "xyz".index(axis.strip().lower())
+    k = int(axis) if axis is not None else int(np.argmin(d))
+    if k not in (0, 1, 2):
+        raise ValueError("axis 只能是 0/1/2，收到 %r" % (axis,))
+    rest = [i for i in range(3) if i != k]
+    ku, kv = rest
+    area = float(area)
+    if area <= 0:
+        raise ValueError("area 必须为正（横截面积 m²）")
+    h0 = mesh_report(S.P, S.F)
+
+    c = np.array([(lo[i] + hi[i]) / 2.0 for i in range(3)])
+    if center is not None:
+        if isinstance(center, str):
+            # 模型常把坐标写成 "[7.0, 2.1, 1.6]" 这样的字符串
+            center = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", center)]
+        cc = np.asarray(center, float).reshape(-1)
+        if cc.size >= 3:
+            c[ku], c[kv] = cc[ku], cc[kv]
+        elif cc.size == 2:
+            c[ku], c[kv] = cc[0], cc[1]
+        else:
+            raise ValueError("center 需要 2 或 3 个数，收到 %r" % (center,))
+
+    seg = max(8, int(segments))
+    angs = np.arange(seg, dtype=float) * (2.0 * np.pi / seg)   # 均匀角
+    unit_area = _unit_poly_area(angs)
+    r_out = math.sqrt(area / unit_area)
+    r_in = 0.0
+    if hollow_area is not None:
+        ha = float(hollow_area)
+        if ha <= 0:
+            raise ValueError("hollow_area 必须为正，或不传")
+        if ha >= area - 1e-9:
+            raise ValueError("hollow_area(%.6g) 必须小于 area(%.6g)" % (ha, area))
+        r_in = math.sqrt(ha / unit_area)
+
+    # 外圆允许略微超出原截面轮廓：等面积的圆一定「比正方形宽」（边中点外面多一点、
+    # 四个角上少一点），把方玻璃改圆玻璃本来就该这样，拦掉等于这个工具干不了正事。
+    # 但超出太多（>1.5 倍半宽）说明面积给错了量级，那不是「改圆」而是「换了个更大的件」。
+    half_u = d[ku] / 2.0
+    half_v = d[kv] / 2.0
+    grow = r_out / max(1e-9, min(half_u, half_v))
+    if grow > 1.5:
+        raise ValueError(
+            "外圆半径 %.4f 是原实体截面半宽 %.4f/%.4f 的 %.2f 倍 —— 面积 %.4f m² 与此件不匹配。"
+            "等面积的圆本来就比正方形宽（最多 √(4/π)≈1.13 倍半宽），但 1.5 倍以上说明面积给错了；"
+            "先量原件的实际尺寸，再按它的截面面积给 area。"
+            % (r_out, half_u, half_v, grow, area))
+
+    k0, k1 = float(lo[k]), float(hi[k])
+    P, F = _cyl_ring_mesh(seg, r_out, r_in, k, k0, k1,
+                          float(c[ku]), float(c[kv]), ku, kv)
+    P, F = _welded(P, F)
+    # 与 reopen_round 同一条朝向自检：壳体的有符号体积必须为正，否则外法向朝内，
+    # 后续 collide / mesh_health 会把一件实心件当成「反向壳」。
+    A0, B0, C0 = P[F[:, 0]], P[F[:, 1]], P[F[:, 2]]
+    vol = float(np.einsum("ij,ij->i", A0, np.cross(B0, C0)).sum() / 6.0)
+    if vol < 0:
+        F = F[:, ::-1].copy()
+    S = _replace(bus, S, P, F, "to_cylinder")
+    h1 = mesh_report(S.P, S.F)
+    vol_after = abs(float(h1.get("signed_volume") or 0.0))
+    return {"sid": sid,
+            "cylinder": {"axis": "xyz"[k], "length": round(float(k1 - k0), 9),
+                         "center": [round(float(x), 9) for x in c],
+                         "axis_span": [round(k0, 9), round(k1, 9)],
+                         "radius": round(r_out, 9), "diameter": round(2 * r_out, 9),
+                         "area": round(area, 9),
+                         "hollow_radius": round(r_in, 9) if r_in else 0.0,
+                         "inner_diameter": round(2 * r_in, 9) if r_in else 0.0,
+                         "hollow_area": round(float(hollow_area), 9) if hollow_area else 0.0,
+                         "segments": seg},
+            "expanded": bool(grow > 1.0 + 1e-9),
+            "growth_ratio": round(float(grow), 4),
+            "volume_before": round(abs(float(h0.get("signed_volume") or 0.0)), 9),
+            "volume_after": round(vol_after, 9),
+            "health_after": h1, "n_tri": int(len(S.F))}
+
+
+# ================================================================ 圆盘 / 圆环工具结束
