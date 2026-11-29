@@ -318,6 +318,39 @@ def test_arg_coerce():
           bus._coerce("load", {"path": "../x/y.ifc"}, "s1")["path"], "../x/y.ifc")
 
 
+def test_sweep_rotate_relative():
+    """sweep_rotate 的 a0/a1 是**相对实体当前姿态**的转角，不是世界坐标刻度。
+
+    这条契约写不清就会出现 T08 那种情况：门扇建模时已经斜着，agent 不知道该传 0..90
+    还是把当前姿态当 0 再扫。实测语义是「在现有顶点上再转 deg」，所以
+    「先转 +20° 再扫 -20..70」必须与「不转直接扫 0..90」命中同一段物理角度。
+    """
+    import numpy as np
+
+    import tools.collide  # noqa: F401
+    import tools.edit  # noqa: F401
+    from tools import collide, edit
+    from tools.world import Solid
+
+    def _box(sid, x0, x1, y0, y1, z0, z1):
+        P = np.array([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                      [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], float)
+        F = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
+                      [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]], int)
+        return Solid(sid, "box", P, F)
+
+    led = Ledger(os.path.join(tempfile.mkdtemp(), "l.jsonl"))
+    bus = Bus(led)
+    bus.scene = [_box("D", 0, 1, -0.025, 0.025, 0, 1),
+                 _box("C", 0.2, 0.7, 0.5, 0.9, 0, 1)]
+    base = collide.t_sweep_rotate(bus, ["D"], ["C"], [0, 0, 0], "z", 0, 90)
+    edit.t_rotate_axis(bus, ["D"], [0, 0, 0], "z", 20)
+    shifted = collide.t_sweep_rotate(bus, ["D"], ["C"], [0, 0, 0], "z", -20, 70)
+    check("sweep_rotate", "角度相对当前姿态（先转 +20 再扫 -20..70 落在同一物理角）",
+          round(shifted["first_contact_deg"] + 20, 3),
+          round(base["first_contact_deg"], 3))
+
+
 if __name__ == "__main__":
     test_resolve()
     test_result_sids()
@@ -333,5 +366,6 @@ if __name__ == "__main__":
     test_card_fields()
     test_audit_card_keys()
     test_arg_coerce()
+    test_sweep_rotate_relative()
     print("\n%s" % ("全部通过" if FAILED == 0 else "%d 项失败" % FAILED))
     sys.exit(1 if FAILED else 0)

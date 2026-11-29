@@ -845,7 +845,8 @@ class Loop:
                     self._emit_dup_rejects += 1
                     self.gate_rejects += 1
                     pend = [i for i in range(len(self.edit_checklist))
-                            if i not in self._edit_done]
+                            if i not in self._edit_done
+                            and self.edit_checklist[i].get("tool") != "emit"]
                     nxt = ""
                     if pend:
                         it = self.edit_checklist[pend[0]]
@@ -1514,6 +1515,20 @@ class Loop:
                                                      "count": self._edit_sigs[sig]})
         if name == "emit" and isinstance(out, dict) and out.get("path"):
             self.emitted.add(out["path"])
+            # 先给 emit 自己那一项打勾，再算「还差几项」。
+            # emit 不在 EDIT_TOOLS 里，所以不会走上面那套 (tool, sids) 打勾；不打这一步，
+            # 「还差 1/3 项：emit(sids=—)」会在落盘成功后立刻出现 —— 实测 T08#1 就是这样：
+            # 落盘成功、清单说 emit 还没做 → agent 以为没写对，又 emit 一次，两轮空转，
+            # 最后在 EDIT 里耗尽轮次交了 INSUFFICIENT_EVIDENCE（椅子位移量其实早算对了）。
+            # 多产物清单（T05「三个位置各一份」）有多个 emit 项，一次 emit 勾掉第一个未勾的即可。
+            for _i, _it in enumerate(self.edit_checklist):
+                if _i in self._edit_done:
+                    continue
+                if _it.get("tool") == "emit":
+                    self._edit_done.add(_i)
+                    self.L.append("checklist_done", {"index": _i, "tool": "emit",
+                                                     "step": sid})
+                    break
             # 记下这一版长什么样：下次 emit 若签名完全相同，就是「同一份东西再写一遍」。
             self._emit_last_sig = self._emit_cur_sig
             # 记下本次落盘时完成了多少项：下次 emit 用它判断「中间产物」还是「空转再落一次」

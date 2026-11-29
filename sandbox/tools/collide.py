@@ -409,10 +409,14 @@ def t_collide(bus, a, b):
        "fixed": "str[]  不动的实体",
        "pivot": "float[3]  轴上的任一点",
        "axis": "str|float[3]  转轴方向，'x'/'y'/'z' 或向量",
-       "a0": "float  起始角（度）", "a1": "float  终止角（度）",
+       "a0": "float  起始角（度，**相对实体当前姿态**，a0=0 即不动）",
+       "a1": "float  终止角（度，同样相对当前姿态）",
        "scan_step": "float  粗扫步长（度，默认 0.5）",
        "refine": "float  边界二分精度（度，默认 0.005）"},
-      pre="moving 与 fixed 都已在场景里；角度按右手定则绕 axis 正向增加",
+      pre="moving 与 fixed 都已在场景里；角度按右手定则绕 axis 正向增加；"
+          "a0/a1 是**相对 moving 当前姿态**的转角，不是相对世界坐标 —— 实体现在斜着 30° 时，"
+          "要扫「正位 → 开 90°」就传 a0=-30, a1=60；返回的 first_contact_deg 也在这套相对刻度上。"
+          "工具不会替你摆正姿态：要另起一档就从正位重新扫，先用 rotate_axis 把 moving 转回去。",
       degrade="窄于 scan_step 的孤立接触可能漏检；连续重叠段不会漏。limits 字段会写明",
       returns="{first_contact_deg, first_n_pairs, intervals[[a,b]...], n_probes, method, limits}",
       unit="deg")

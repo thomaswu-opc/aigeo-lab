@@ -421,9 +421,12 @@ _out = lp_h._call("emit", {"path": os.path.join(os.path.dirname(os.path.abspath(
                   "落盘", label="emit_test")
 pend_ev = [e for e in lp_h.L if e.get("kind") == "checklist_pending_at_emit"]
 check("emit 未完成清单记 checklist_pending_at_emit 事件", len(pend_ev), 1)
-check("提示里点明还差 2 项",
-      pend_ev and pend_ev[0]["payload"].get("done") == 1
+# done 里含 emit 自己那一项（落盘成功就算做完）：1 项 edit + 1 项 emit = 2
+check("提示里点明还差 1 项（done 含 emit 自己）",
+      pend_ev and pend_ev[0]["payload"].get("done") == 2
       and pend_ev[0]["payload"].get("total") == 3, True)
+# emit 项必须在落盘成功那一刻就打勾，否则提示会把 emit 自己算成「还没做」
+check("emit 项落盘后立刻打勾", 2 in lp_h._edit_done, True)
 # hint 里要写明缺哪一项（reopen_round）
 _h = [s for s in lp_h.steps if s.get("hint", "").startswith("清单还差")]
 check("emit 步骤 hint 指出缺 reopen_round",
@@ -432,6 +435,30 @@ check("emit 步骤 hint 指出缺 reopen_round",
 try:
     os.remove(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "runs", "_tmp_7k_emit.gltf"))
+except OSError:
+    pass
+
+# 7k2. 清单全部做完再落盘 → 不得再提示「还差 emit」。
+#      实测 T08#1：落盘成功、返回里却写「还差 1/3 项没做：emit(sids=—)」，
+#      agent 以为没写成又 emit 一次 → 两轮空转，最后 EDIT 里耗尽轮次交缺证。
+lp_k2 = mk_editloop()
+lp_k2.phase = "EDIT"
+lp_k2.edit_checklist = [
+    {"tool": "translate", "sids": ["C007"], "target": "椅子平移", "done": False},
+    {"tool": "emit", "sids": [], "target": "落盘", "done": False},
+]
+lp_k2.bus.scene = [_box3]
+lp_k2._dispatch({"tool": "translate",
+                 "args": {"sids": ["C007"], "delta": [0.5, 0, 0]}, "why": "椅子平移"})
+lp_k2._call("emit", {"path": os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                          "runs", "_tmp_7k2_emit.gltf")},
+            "落盘", label="emit_done")
+check("清单全做完时 emit 不再报「还差 emit」",
+      [e for e in lp_k2.L if e.get("kind") == "checklist_pending_at_emit"], [])
+check("清单全做完时 2 项都打勾", sorted(lp_k2._edit_done), [0, 1])
+try:
+    os.remove(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "runs", "_tmp_7k2_emit.gltf"))
 except OSError:
     pass
 
