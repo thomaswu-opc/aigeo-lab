@@ -14,7 +14,7 @@
 | 提交物 | 位置 |
 |---|---|
 | 代码仓库 | `<仓库链接>`（GitHub，Private，已授予 `CtrlPath-Builders` 读权限） |
-| 演示视频（≤5 分钟） | `<视频链接>` · 逐镜脚本见 `docs/video-script.md` |
+| 演示视频（2 分 40 秒） | 仓库内 `docs/demo/demo.mp4`（另上传，`<视频链接>`）· 字幕 `docs/demo/demo.srt` · 逐镜脚本见 `docs/video-script.md` |
 | 评委入口 | 仓库根 `README.md`（逐条对应赛事要求） |
 | 沙盒详细说明 | `sandbox/README.md`（两条执行路径、成本、LLM 到哪一步卡住） |
 | 实测记录 | `sandbox/runs/bench.md`（逐轮通过率、失败归因、修正前后对比） |
@@ -157,31 +157,52 @@ cd sandbox && python studio.py           # 控制台 #/lab：一段原话 + 一�
 "把三角形直接序列化进 HTML"，不支持贴图/材质原样还原；面数上到几十万时软件光栅会明显变慢。
 所以定位是**文档与视频的插图**，不是判定依据。
 
-## 7. 仓库与权限
+## 7. 视频怎么做的（可复跑）
+
+片子不是录屏，是**由仓库里的真实素材合成**的，生成脚本在 `sandbox/viz/mkvideo.py`：
+
+```bash
+cd sandbox && python viz/mkvideo.py     # 出 docs/demo/demo.mp4 + demo.srt
+```
+
+| 画面 | 素材出处 |
+|---|---|
+| 房间 / T07 / T06 三维快照 | `docs/demo/snap_*.png`（`viz/snap3d.py` 出图） |
+| 观测台界面（含「命中 1」、右侧几何、答案区） | `docs/demo/screenshot.png`，真实 run 截图 |
+| 审计代码 | `agent/loop.py` 的 `_audit`，逐行照抄 |
+| 终端七步 | `reproduce.sh` 原文；数字取自 `runs/*.md` |
+| 12 行通过率表 | 脚本直接解析 `runs/bench.md §1.8`，不手抄 |
+| 审计拒绝原文 | `runs/bench_T06_1/result.json` 的 `steps[].obs` |
+
+旁白用 `edge-tts`（`zh-CN-YunxiNeural`）合成，文本与画面同写在 `mkvideo.py` 的 `SCENES` 里，
+所以**念的和文档写的是同一份**；改一个数重跑即可，不会出现片子与仓库不一致。
+
+## 8. 仓库与权限
 
 - 仓库为 **Private**，已邀请 `CtrlPath-Builders` 为 **Read** 协作者（接受后即可访问）。
 - 数据与运行产物不入库（`.gitignore`）：模型来自赛方 `pkg/`，`runs/` 是跑出来的现场记录，
   一条命令可重造。仓库内保留了 `runs/bench.md`（实测记录）与 `docs/demo/`（可离线打开的观测页）。
 
-## 8. 提交前自检（5 分钟）
+## 9. 提交前自检（5 分钟）
 
 - [ ] 视频时长 **≤ 5:00**，1080p，能直接播放（不要只给工程文件）；
 - [ ] 仓库是 Private 时，`CtrlPath-Builders` 已受邀为 **Read**，并**已接受**（只发邀请不算）；
 - [ ] `README.md` 里的 `<仓库链接>` / `<视频链接>` 占位符已替换；
-- [ ] `git status` 干净，`runs/`、`variants/`、`pkg/`、`*.mp4` 没有被误提交；
+- [ ] `git status` 干净，`runs/`、`variants/`、`pkg/` 没有被误提交；
+      **`docs/demo/demo.mp4` 例外，它要入库**（7.4 MB，评委打开仓库就能看）；
 - [ ] 干净目录里 `git clone` → `pip install -r requirements.txt` → `bash sandbox/reproduce.sh`
       能跑通（模型包按 README 下载后放到 `pkg/`）；
 - [ ] 提交说明第 4 节里「未完成」的每一条，都能在仓库里找到对应证据
       （`sandbox/runs/bench.md` 1.8/1.9 两节的失败模式与原始返回摘录）。
 
-## 9. 邮件正文草稿
+## 10. 邮件正文草稿
 
 > 主题：AI 几何沙盒 · 作品提交（代码仓库 + 5 分钟视频）
 >
 > 您好，
 >
 > 附件/链接为本次提交：
-> - 演示视频（4 分 52 秒）：`<视频链接>`
+> - 演示视频（2 分 40 秒，仓库内 `docs/demo/demo.mp4`）：`<视频链接>`
 > - 代码仓库（Private）：`<仓库链接>`，已授予 `CtrlPath-Builders` 读权限
 >
 > 一句话说明：沙盒给 agent 一张任务卡和一个"名称不可信"的模型，它自己在几何工具里

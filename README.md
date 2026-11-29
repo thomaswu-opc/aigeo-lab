@@ -99,7 +99,7 @@ python sandbox/studio.py export --runs ag_ifc,edit09,edit02   # 单文件快照
 「要交什么、按什么口径量」由 `sandbox/agent/brief.py` 从句子里编译成中途产物（写进 `runs/<tag>/brief.json`），
 再渲染成注入 system 的说明。这一步是可核对的中间产物，不是输入格式。
 
-**不想装环境也能看**：`docs/demo/studio.html`（6 MB）是主页 + 实验场的单文件快照，
+**不想装环境也能看**：`docs/demo/demo.mp4`（2 分 40 秒，带旁白与字幕）是把过程、证据和失败模式讲完的成片；`docs/demo/studio.html`（6 MB）是主页 + 实验场的单文件快照，
 内嵌 3 个 run 的数据与 69 帧画面，双击打开即可回放。快照没有后端，出题框可以打字但不会真跑，
 点「开始解题」会明确说明这一点，并给出「去实验场出题」入口（`python sandbox/studio.py` 后
 打开 `http://127.0.0.1:8770/#/lab`）；若这份快照恰好被一个带后端的服务托管，页面会自己探到
@@ -139,7 +139,7 @@ README.md                 本文件：评委入口
 requirements.txt          numpy / pillow（+ 可选 usd-core）
 docs/SUBMISSION.md        提交说明：完成度、未完成事项、后续计划（评委先看这个）
 docs/video-script.md      5 分钟演示视频的逐镜脚本
-docs/demo/                自包含观测页快照（免安装即可看过程）+ snap_*.png 三维快照与 snap_room.html 可转页
+docs/demo/                演示视频 demo.mp4（2:40）+ 字幕 + 三维快照 snap_*.png + 单文件观测页
 sandbox/
   README.md               方法、机制、实测记录、已知限制（长文，建议按顺序读）
   run_agent.py            agent 入口：循环 + 留痕 + 报告 + 录像
@@ -164,6 +164,7 @@ sandbox/
   make_T06_episode.py     T-06 决策记录生成器（锚点表即参数，换参数即换记录）
   viz/render.py           无头渲染（PIL 正交投影），无显卡依赖，逐步帧就靠它
   viz/snap3d.py           三维快照（three.js + 无头截图），出文档/视频用的成品图
+  viz/mkvideo.py          演示视频合成（静帧排版 + TTS 旁白 + ffmpeg），一条命令重出
   bench.py                12 用例 × reps 次的全量基准，出通过率与失败模式
   viz/viewer.html         观测台前端（单文件、零外部依赖）
 ```

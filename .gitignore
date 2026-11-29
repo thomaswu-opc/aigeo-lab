@@ -23,6 +23,10 @@ sandbox/runs/*
 sandbox/variants/
 sandbox/**/frames/
 *.mp4
+# 例外：提交用的成片要入库，评委打开仓库就能看（7.4 MB）
+!docs/demo/demo.mp4
+# 视频中间产物（静帧/片段/音频缓存）不入库，重跑 mkvideo.py 即得
+docs/video/
 
 # ---------------- 常规 ----------------
 __pycache__/
