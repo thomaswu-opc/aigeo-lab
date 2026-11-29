@@ -252,7 +252,11 @@ class Bus:
         out = {}
         for k, v in args.items():
             want = (spec.get(k) or "").strip().split(" ")[0].split("\u3000")[0]
-            if isinstance(v, str) and want in ("list", "dict") and v[:1] in "[{":
+            # 声明成 list / dict，或写成 `float[3]` / `str[]` 这种带方括号的类型，
+            # 都算「本该是数组」。早先只认前两种字面量，于是 `vector="[0,0,-0.5]"`
+            # 直接进到 float() 里报 could not convert string to float（T10 一轮撞了 3 次）。
+            listy = (want in ("list", "dict") or want.endswith("[]") or want.endswith("]"))
+            if isinstance(v, str) and listy and v[:1] in "[{":
                 try:
                     j = json.loads(v)
                 except Exception:

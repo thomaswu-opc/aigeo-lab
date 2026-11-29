@@ -454,7 +454,7 @@ def _pt_in_poly(p, Q):
        "axis": "str  绕哪根轴转（默认 'z'）"},
       pre="点对已建立；只用垂直于 axis 的两个分量解转角",
       degrade="只有 1 对点时无法定转角，返回 angle=0 并说明；共线点对同样无解",
-      returns="{angle_deg, turn, pivot, translate, translate_plane, direction_unit, shift_xy_length, residual, rms, max, rotation_axis}",
+      returns="{angle_deg, turn, pivot, translate, translate_plane, direction_unit, shift_xy_length, pairs, residual, rms, max, rotation_axis}",
       unit="m / deg")
 def t_regid2d(bus, pairs, axis="z"):
     if isinstance(pairs, dict):
@@ -512,6 +512,13 @@ def t_regid2d(bus, pairs, axis="z"):
         "turn": ("逆时针（右手定则，绕 rotation_axis 的正向）" if th > 1e-12 else
                  "顺时针（右手定则，绕 rotation_axis 的负向）" if th < -1e-12 else "不转"),
         "residual": [round(float(x), 6) for x in res],
+        # 把「用了哪几对点」原样回传，顺序与 residual 一一对应。
+        # 题面常要报「1 号插脚对 1 号凹槽」这类对应关系，而这个对应是调用方自己配的 ——
+        # 不回传的话，agent 看着返回值里没有逐对明细，只能写「配对明细被截断/没返回」。
+        # 实测 T10 两轮都这么写，而观察只有 443 字符，压根没截断。
+        "pairs": [{"from": [round(float(v), 6) for v in a],
+                   "to": [round(float(v), 6) for v in b]}
+                  for a, b in zip(src, dst)],
         "rms": round(float(np.sqrt((res ** 2).mean())), 6),
         "max": round(float(res.max()), 6),
         "n_pairs": len(src),

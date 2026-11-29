@@ -300,6 +300,24 @@ def test_audit_card_keys():
     check("卡面审计", "unknowns 点名后放行", bool(lp3.answer), True)
 
 
+def test_arg_coerce():
+    """参数写成 JSON 字符串时要接住 —— 不只是 `list`/`dict`，`float[3]`、`str[]` 也算。"""
+    import tools.ops  # noqa: F401
+
+    led = Ledger(os.path.join(tempfile.mkdtemp(), "l.jsonl"))
+    bus = Bus(led)
+    got = bus._coerce("sweep_translate",
+                      {"moving": '["C002"]', "fixed": '["C003"]', "vector": "[0,0,-0.5]"},
+                      "s1")
+    check("参数还原", "float[3] 的字符串还原成数组", got["vector"], [0, 0, -0.5])
+    check("参数还原", "str[] 的字符串还原成数组", got["moving"], ["C002"])
+    # 本来就是数组的不动；普通字符串（路径、字段名）也不许乱 parse
+    check("参数还原", "已是数组保持原样",
+          bus._coerce("sweep_translate", {"vector": [0, 0, 1]}, "s1")["vector"], [0, 0, 1])
+    check("参数还原", "普通字符串不动",
+          bus._coerce("load", {"path": "../x/y.ifc"}, "s1")["path"], "../x/y.ifc")
+
+
 if __name__ == "__main__":
     test_resolve()
     test_result_sids()
@@ -314,5 +332,6 @@ if __name__ == "__main__":
     test_to_cylinder()
     test_card_fields()
     test_audit_card_keys()
+    test_arg_coerce()
     print("\n%s" % ("全部通过" if FAILED == 0 else "%d 项失败" % FAILED))
     sys.exit(1 if FAILED else 0)

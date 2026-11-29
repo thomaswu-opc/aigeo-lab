@@ -505,9 +505,9 @@ lp_k._call("select", {"items": [{"sid": "C004"}], "where": {}},
            "用纯 sid 重查（正确做法）")
 check("纯 sid 回查不再触发 stale_fingerprint", len(stale_ev), 1)
 
-# 7p. EDIT 里连续只读 → edit_stall_warn（T10 进 EDIT 后一次几何都没改）
-#     注意「同一批实体反复查」那条检测**已被撤掉**：agent 每次把全部实体当 items 传，
-#     实体集合恒等而 where 不同、返回完全不同，全是误报。这里只留「一直不动手」这条。
+# 7p. EDIT 里读得多不算空转，同一问再问一遍才算
+#     旧判据是「连续只读 ≥6 步就硬拒」，实测误杀 T10：它动手前需要 7+ 步纯读
+#     （量三个插脚、配三个凹槽），第 7 步起被连拒，最后交出一串 null。
 lp_r = mk_editloop()
 lp_r.phase = "EDIT"
 lp_r._call("load", {"path": "../pkg/AI-Geometry-Models/IFC/AI_Geometry_Input.ifc"}, "载入场景")
@@ -516,28 +516,32 @@ for _i, _sid in enumerate(["C001", "C002", "C003", "C004", "C005"]):
 check("EDIT 里 5 步只读还没提醒",
       len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 0)
 lp_r._call("select", {"items": ["C006"]}, "只读第 6 步")
-check("EDIT 里连续 6 步只读触发提醒",
+check("EDIT 里连续 6 步只读触发提醒（只是提醒）",
       len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 1)
-# 提醒过一次之后，只读调用不再执行（硬拒，最多 4 次）——提示只是建议，拒绝才是约束。
-# 硬拒不退轮、也不加只读计数，所以这段时间里不会再刷第二次提醒。
-for _i, _sid in enumerate(["C007", "C008", "C009", "C010"]):
+check("读得多不拦：6 步只读一次都没被拒",
+      len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"]), 0)
+# 换实体继续读，仍然不拦（这条正是 T10 需要的）
+for _i, _sid in enumerate(["C007", "C008", "C009", "C010", "C011", "C012"]):
     lp_r._call("select", {"items": [_sid]}, "只读第 %d 步" % (_i + 7))
-check("第 7~10 步被硬拒",
-      len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"]), 4)
-check("硬拒的调用确实没执行",
-      lp_r.steps[-1].get("rejected") is True, True)
-check("硬拒期间不刷第二次提醒",
-      len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 1)
-# 4 次拒完之后放行（防死锁）：计数继续涨，涨到 12 再提醒一次。
-# 每次换一个 sid，否则会被「同参数重复调用」的缓存路径接住、根本不执行。
-for _i, _sid in enumerate(["C011", "C012", "C013", "C014", "C015", "C016"]):
-    lp_r._call("select", {"items": [_sid]}, "放行后再只读 %d" % (_i + 1))
-check("放行后调用不再被拒", bool(lp_r.steps[-1].get("rejected")), False)
+check("第 7~12 步仍然不拦",
+      len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"]), 0)
 check("第 12 步再提醒一次",
       len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 2)
-# 一旦真的动手改几何，计数要清零（几何变了，之前的只读不算数）
+# 同工具 + 同参数 + 几何没变 → 返回必然一字不差，拒
+for _i in range(3):
+    lp_r._call("select", {"items": ["C007"]}, "同参数再问一遍 %d" % _i)
+check("同参数重复调用被拒（3 次上限）",
+      len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"]), 3)
+check("被拒的调用确实没执行", lp_r.steps[-1].get("rejected") is True, True)
+lp_r._call("select", {"items": ["C007"]}, "第 4 次")
+check("拒满 3 次后放行", bool(lp_r.steps[-1].get("rejected")), False)
+# 一旦几何变了，同一个读数就重新合法（改完复核）
 lp_r._call("translate", {"sids": ["C001"], "delta": [0.1, 0.0, 0.0]}, "真的动手改")
-check("改了几何之后计数清零", lp_r._readonly_in_edit, 0)
+check("改了几何之后只读计数清零", lp_r._readonly_in_edit, 0)
+_before = len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"])
+lp_r._call("select", {"items": ["C007"]}, "改完再量同一处")
+check("几何变了之后同一处重新可读",
+      len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"]), _before)
 
 # 7o. 点数门控：卡上列了 5 个点位，只量了 1 处就 advance → 拒（最多 2 次后放行）
 _CARD_5 = ("# T\n\n## 答案字段名\n\n| 键 | 值 |\n|---|---|\n"
@@ -637,6 +641,39 @@ for _p in list(lp_u.emitted):
         os.remove(_p)
     except OSError:
         pass
+
+# 7r. MEASURE 的门槛必须是「在 MEASURE 里量过」，不能用全程累加的 measurements
+#     实测 T03 两轮：进 MEASURE 时账本里早有 IDENTIFY 的测量记录，门控一进去就成立，
+#     MEASURE 阶段 0 步直接 advance，之后在 VERIFY/REPORT 之间弹 5 次，交了 12 个 null。
+lp_m2 = Loop(Bus(ledger()), ledger(), FakePolicy(), "card", "card.md", "m.ifc",
+             max_turns=70, read_only=True)
+lp_m2.phase = "MEASURE"
+lp_m2.steps = [{"id": "id1", "phase": "IDENTIFY", "tool": "select",
+                "args": '{"items": "C004"}', "obs": '{"n": 1}'}]
+lp_m2.measurements = ["id1"]
+check("IDENTIFY 留下的测量不算 MEASURE 的成绩", lp_m2._measured_in_measure(), 0)
+check("MEASURE 门控不成立", lp_m2._gate_pass(), False)
+lp_m2.steps.append({"id": "m1", "phase": "MEASURE", "tool": "footprint",
+                    "args": '{"sid": "C004"}', "obs": '{"area": 19.2}'})
+lp_m2.measurements.append("m1")
+check("在 MEASURE 里量过之后门控成立", lp_m2._gate_pass(), True)
+
+# 7s. 审计回退：缺卡面键时留在 VERIFY（那里既有全部测量工具又能 answer），
+#     但驳回理由必须写明「这不是复核、是补量」—— 否则模型会原地复核再交一次同样的答案。
+_CARD_KEYS = ("# T\n\n## 答案字段名\n\n| 键 | 值 |\n|---|---|\n"
+              "| `net_width_m` / `net_depth_m` | 数 |\n| `floor_top_area_m2` | 数 |\n\n## 约束\n\n无\n")
+lp_ck = Loop(Bus(ledger()), ledger(), FakePolicy(), _CARD_KEYS, "card.md", "m.ifc",
+             max_turns=70, read_only=True)
+lp_ck.phase = "VERIFY"
+lp_ck.steps = [{"id": "m1", "phase": "MEASURE", "tool": "footprint",
+                "args": '{"sid": "C004"}', "obs": '{"area": 19.2}'}]
+lp_ck.measurements = ["m1"]
+lp_ck.results["m1"] = {"area": 19.2}
+lp_ck._audit("a1", {"values": {"net_width_m": 19.2}, "unknowns": [], "evidence": ["m1"]})
+check("缺卡面键被拒", lp_ck.audit_rejects, 1)
+check("缺键后留在 VERIFY（能补量也能交卷）", lp_ck.phase, "VERIFY")
+_rej = [x for x in lp_ck.steps if x.get("id") == "audit"][-1]["obs"]
+check("驳回理由写明「不是复核、是补量」", "根本没量" in _rej, True)
 
 print("\n%d 通过 / %d 失败" % (ok, fail))
 sys.exit(1 if fail else 0)

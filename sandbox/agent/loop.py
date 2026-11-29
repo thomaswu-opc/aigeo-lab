@@ -534,11 +534,11 @@ class Loop:
         self.forced = 0             # 代为推进的次数（进报告，不藏）
         self._spin = 0              # 连续「没有带回新东西」的步数（换皮重问、命中缓存都算）
         self._readonly_in_edit = 0  # EDIT 里连续只读的步数（一直不动手就提醒 emit）
-        # EDIT 空转硬拒：软提醒给过一次之后（连续 6 步只读），只读调用不再执行。
-        # 实测 T10 进 EDIT 后 85 轮全花在 select/profile 上，提醒写了但没人听 ——
-        # 提示只是建议，拒绝才是约束。上限 4 次：拒到底会让整题卡死在这里，
-        # 拒 4 次之后放行（继续软的提醒），保证最坏情况下还能退化成原来的行为。
-        self._edit_ro_hard = 6
+        # EDIT 空转硬拒：判据是「同一问再问一遍」而不是「读了几步」。
+        # 键 = (工具, 参数, 场景几何指纹)：三样都一样时返回必然一字不差。
+        # 见 _dispatch 里的长注释 —— 按步数判会误杀「动手前的侦察」。
+        self._edit_reads = {}       # 签名 -> 那次调用的步骤 id（用于在提示里指认）
+        self._edit_ro_max = 3       # 拒 3 次后放行：最坏情况退化成只提醒，不会把题卡死
         self._edit_ro_rejects = 0
         self.role_evidence = []     # 每个「唯一命中」角色附带的判据反例覆盖
         self.families = {}          # 洞口族：族 id -> {wall, facts, label_scope}（审计依据）
@@ -1043,33 +1043,46 @@ class Loop:
             self._sid_n += 1
             sid = "s%d" % self._sid_n
 
-        # EDIT 空转硬拒：软提醒（每 6 步一次）写进观察之后，只读调用就不再执行。
-        # 判定放在 resolve 之前 —— 参数写错也照样拒，因为问题不是参数，是「这时不该量」。
+        # EDIT 空转硬拒：只拒「同一问再问一遍」——同工具、同参数、场景几何也没变。
         #
-        # 只在**本次运行一次编辑都没做过**时启用。T10 的病根是「进了 EDIT 一步没改」；
-        # 而改过之后的量测是合法动作（改完要复核）。实测 T05 已经真的改过、只是要连量
-        # 5 项验证，被这条连拒 4 次，量出来的 clearance/footprint 全部作废、还得重做。
+        # 旧判据是「连续只读了 ≥6 步」，实测**报假**：T10 动手前必须 7+ 步纯读
+        # （量三个插脚截面、配三个凹槽）。第 7 步起被连拒 3 次，它拿不到插脚中心，
+        # 最后交出一串 null，缺证理由还写「profile/pockets 返回被截断」—— 那句是编的：
+        # 那些观察 1.7~2.1 KB，polygon/center 全在里面，预算 4216 根本没触发。
+        # 空转的定义是「问不出新东西」，不是「问得多」。键里带几何指纹，所以
+        # 「改完再量一遍」永远不算重复（指纹变了，返回确实会变）。
         if (self.phase == "EDIT" and name not in EDIT_TOOLS and name != "emit"
-                and not self.edits
-                and self._readonly_in_edit >= self._edit_ro_hard
-                and self._edit_ro_rejects < 4):
-            self._edit_ro_rejects += 1
-            left = 4 - self._edit_ro_rejects
-            obs = ("本次 %s 调用没有执行：你在 EDIT 阶段已连续 %d 步只做只读调用，几何一次没改。"
-                   "这一阶段只认两类动作 —— 编辑工具（translate / stretch_axis / rotate_axis / "
-                   "cut_plane / reopen_round / duplicate / reset / to_cylinder）或 emit 落盘。"
-                   "先把该改的改掉，改完再量；再量也量不出新东西。"
-                   "（第 %d 次硬拒，再拒 %d 次会放行，但继续量下去这题不会变好。）"
-                   % (name, self._readonly_in_edit, self._edit_ro_rejects, left))
-            self.steps.append({"id": sid, "phase": self.phase, "tool": name,
-                               "args": _short(args, 200), "why": why,
-                               "rejected": True, "why_rejected": "EDIT 里连续只读",
-                               "obs": obs})
-            self.L.append("edit_ro_reject", {"step": sid, "tool": name,
-                                             "readonly_streak": self._readonly_in_edit,
-                                             "n": self._edit_ro_rejects})
-            # 不退轮：拒绝要真的花掉一轮，预算压力才会把它推回编辑/落盘。
-            return
+                and self._edit_ro_rejects < self._edit_ro_max):
+            read_sig = (name, _canon_args(args), self._scene_fp())
+            first = self._edit_reads.get(read_sig)
+            if first is not None:
+                self._edit_ro_rejects += 1
+                left = self._edit_ro_max - self._edit_ro_rejects
+                pend = [i for i in range(len(self.edit_checklist))
+                        if i not in self._edit_done]
+                nxt = ""
+                if pend:
+                    it = self.edit_checklist[pend[0]]
+                    nxt = "清单里下一项还没做：%s(sids=%s)，可以直接做它。" % (
+                        it["tool"], ",".join(it["sids"]) or "—")
+                elif not self.edits:
+                    nxt = "这一阶段还没改过任何几何，先调编辑工具。"
+                obs = ("本次 %s 调用没有执行：它和 %s 是**同工具、同参数、几何也没变**，"
+                       "返回必然一字不差，再跑一遍拿不到新东西。%s"
+                       "要别的位置就把 sid / axis / 高度换掉，要复核就换个量法；"
+                       "（第 %d 次拒绝，再拒 %d 次会放行。）"
+                       % (name, first, nxt, self._edit_ro_rejects, left))
+                self.steps.append({"id": sid, "phase": self.phase, "tool": name,
+                                   "args": _short(args, 200), "why": why,
+                                   "rejected": True, "why_rejected": "同参数重复调用",
+                                   "obs": obs})
+                self.L.append("edit_ro_reject", {"step": sid, "tool": name,
+                                                 "dup_of": first,
+                                                 "readonly_streak": self._readonly_in_edit,
+                                                 "n": self._edit_ro_rejects})
+                # 不退轮：拒绝要真的花掉一轮，预算压力才会把它推回编辑/落盘。
+                return
+            self._edit_reads[read_sig] = sid
         self.bus.notes = []
         try:
             args = self.bus.resolve(args, self.results, self.tool_of)
@@ -1232,26 +1245,31 @@ class Loop:
         # 而 where 不同 → 返回完全不同。更糟的是提示只能写「返回不会变」，
         # 而它确实会变 —— 编排层说假话比不说更坏，T10 那轮 10 次误报之后很快报缺证。
         # 「换了措辞、返回一字不差」这一类本来就有 dup_output 在抓，不需要重复造。
-        # EDIT 里连续只读：T10 进了 EDIT 之后一次几何都没改，85 轮全花在 select/profile 上。
-        # edit_loop_warn 抓的是「反复调同一个编辑工具」，这里补的是另一头 —— 一直不调。
-        # 每 6 步提醒一次（不是每步都提醒）：第 7、8、9 步连着喊同一句话只会变成噪声。
+        # EDIT 里连续只读：edit_loop_warn 抓的是「反复调同一个编辑工具」，这里补另一头。
+        # 只提醒、不拦 —— 动手前的侦察是合法动作（T10 需要 7+ 步），拦的活交给上面
+        # 「同参数重复」那条硬拒。措辞不能说「几何一次没改」：可能第 3 步改过、
+        # 之后连读 6 步，那是「最近 N 步」而不是「全程」。编排层宁可少说也不说假话。
         if self.phase == "EDIT":
             if name in EDIT_TOOLS or name in ("emit", "load"):
                 self._readonly_in_edit = 0
             elif name not in ("plan_edit", "advance_phase"):
                 self._readonly_in_edit += 1
                 if self._readonly_in_edit % 6 == 0:
+                    pend = [i for i in range(len(self.edit_checklist))
+                            if i not in self._edit_done]
+                    nxt = ""
+                    if pend:
+                        it = self.edit_checklist[pend[0]]
+                        nxt = "清单里下一项：%s(sids=%s)。" % (
+                            it["tool"], ",".join(it["sids"]) or "—")
                     self.L.append("edit_stall_warn", {"step": sid, "tool": name,
                                                       "count": self._readonly_in_edit})
-                    step["hint"] = ("EDIT 里连续 %d 步只读，几何一次没动"
-                                    % self._readonly_in_edit)
+                    step["hint"] = ("EDIT 里最近 %d 步都是只读" % self._readonly_in_edit)
                     if isinstance(step.get("obs"), str) and step["obs"].rstrip().endswith("}"):
                         step["obs"] = step["obs"].rstrip()[:-1] + (
-                            ',"_edit_stall":"你在 EDIT 里连续 %d 步只做只读调用，几何一次没改。'
-                            '这一阶段的产物是「改过的几何 + emit 出来的文件」：要么现在调用'
-                            '编辑工具（translate/stretch_axis/cut_plane/rotate_axis/reopen_round），'
-                            '要么把手头的成果 emit 落盘。继续量下去不会让模型变。"}'
-                            % self._readonly_in_edit)
+                            ',"_edit_stall":"你在 EDIT 里最近 %d 步都是只读调用。'
+                            '如果侦察够了就动手；要交卷就 emit。%s"}'
+                            % (self._readonly_in_edit, nxt))
         self.steps.append(step)
         if same_as:
             self._maybe_force(sid, step, "连续 %d 步返回与已有步骤完全相同" % self._spin)
@@ -1813,7 +1831,11 @@ class Loop:
             # 多角色任务漏识别不会被这条放过 —— 漏了就在测量时量错，审计会拦住。
             "IDENTIFY": lambda: (self.context()["board"]["n_unique_selections"] >= 1
                                  or self.context()["board"]["n_whole_set"] >= 1),
-            "MEASURE": lambda: len(self.measurements) >= 1,
+            # 门槛必须是「在 MEASURE 这一阶段量过」，不能是「账本里有测量」——
+            # measurements 是全程累加的，进 MEASURE 时它早就有 IDENTIFY 留下的记录了，
+            # 于是门控一进去就成立。实测 T03 两轮：MEASURE 阶段 0 步，直接 advance 到 EDIT，
+            # 之后在 VERIFY/REPORT 之间来回弹 5 次，交了 12 个 null。
+            "MEASURE": lambda: self._measured_in_measure() >= 1,
             # EDIT_PLAN 的推进门控：写层任务必须先 plan_edit 出非空 checklist（最后一项 emit）；
             # 纯测量任务跳过规划，门控恒过（进 EDIT 后由上面的 read_only pass 占位）。
             "EDIT_PLAN": lambda: self.read_only or bool(self.edit_checklist),
@@ -1837,6 +1859,18 @@ class Loop:
                                     or self.read_only)),
         }.get(self.phase)
         return True if gate is None else bool(gate())
+
+    def _measured_in_measure(self):
+        """MEASURE 阶段真正执行成功的测量步数（不看 IDENTIFY/VERIFY 留下的记录）。"""
+        n = 0
+        for sid in self.measurements:
+            st = next((x for x in reversed(self.steps) if x.get("id") == sid), None)
+            if not st or st.get("phase") != "MEASURE":
+                continue
+            if st.get("error") or st.get("rejected"):
+                continue
+            n += 1
+        return n
 
     def _points_got(self):
         """MEASURE 里「参数不同」的定位测量做了几处。
@@ -2321,6 +2355,7 @@ class Loop:
         # claims 非空），于是 status=OK 而题目要求的答案一个都没给。
         # 判据直接来自任务卡表格（card_field_groups），编排层不认识任何具体字段名。
         # 给模型两条出口：把键补上，或把缺的那项写进 unknowns 点名说明缺什么。
+        n_before_keys = len(problems)
         if (self.card_fields and self._cardkey_rejects < 2
                 and isinstance(_vals, dict) and _vals):
             miss = self._missing_card_keys(ans)
@@ -2335,6 +2370,16 @@ class Loop:
                        ("可用的数：\n" + self._draft_board(limit=6)) if self._has_numbers() else ""))
 
         if problems:
+            # 回退到 VERIFY 而不是 MEASURE —— 看着不直觉，但 MEASURE 的白名单里**没有 answer**：
+            # 退回 MEASURE 之后要再走 MEASURE→EDIT→DIFF→VERIFY→REPORT 四步才能重新交卷，
+            # 每次驳回多烧 4 轮（T03 一轮里被驳 6 次）。VERIFY 有全部测量工具也有 answer，
+            # 「补量 + 重交」在这一阶段都能做完。代价是「退回复核」这个说法会被读成
+            # 「再复核一遍」，所以缺键时得把「这不是复核，是补量」明写进驳回理由。
+            if len(problems) > n_before_keys and n_before_keys == 0:
+                problems[-1] += ("\n退回复核阶段不是「再审一遍已有结论」：这些键多半是**根本没量**。"
+                                 "复核阶段工具是齐的（distance / footprint / proj_area / "
+                                 "fit_sphere / solve_section_height / calc 都在），"
+                                 "把缺的每一个量出来、按卡上的键名填进 values，再 answer。")
             self.audit_rejects += 1
             self.L.append("audit_reject", {"step": sid, "problems": problems,
                                            "n_evidence": len(ev)})
