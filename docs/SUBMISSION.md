@@ -140,7 +140,9 @@ cd sandbox && python studio.py           # 控制台 #/lab：一段原话 + 一�
 
 **效果判断（实测，不是估计）**：透视 + ACES 色调映射 + `EdgesGeometry` 描边之后，
 观感明显好于正交平涂 —— 房间的进深、门扇摆在墙外这件事、球被切掉顶部，一眼就能看出来
-（见 `docs/demo/snap_room.png`、`snap_t07.png`）。它适合"给人看"，不适合"给账本对"。
+（见 `docs/demo/snap_room.png`、`snap_t07.png`、`snap_t06.png`）。
+同一份数据还能导成**单文件交互页**：`docs/demo/snap_room.html`（640 KB，three.js 内联，
+双击即开、鼠标可转），评委不需要起服务。它适合"给人看"，不适合"给账本对"。
 
 **踩过的四个坑**（都写进了代码注释，免得下次再踩）：
 

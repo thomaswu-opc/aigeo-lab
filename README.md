@@ -139,7 +139,7 @@ README.md                 本文件：评委入口
 requirements.txt          numpy / pillow（+ 可选 usd-core）
 docs/SUBMISSION.md        提交说明：完成度、未完成事项、后续计划（评委先看这个）
 docs/video-script.md      5 分钟演示视频的逐镜脚本
-docs/demo/                自包含观测页快照（免安装即可看过程）
+docs/demo/                自包含观测页快照（免安装即可看过程）+ snap_*.png 三维快照与 snap_room.html 可转页
 sandbox/
   README.md               方法、机制、实测记录、已知限制（长文，建议按顺序读）
   run_agent.py            agent 入口：循环 + 留痕 + 报告 + 录像
