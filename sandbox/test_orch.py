@@ -505,21 +505,9 @@ lp_k._call("select", {"items": [{"sid": "C004"}], "where": {}},
            "用纯 sid 重查（正确做法）")
 check("纯 sid 回查不再触发 stale_fingerprint", len(stale_ev), 1)
 
-# 7p. 同一批实体换字段重查 → requery_warn（T10 的形态：34 次 select 只换 fields）
-#     签名检测抓不到（参数各不相同），「无新数字」也抓不到（返回带一点噪声）。
-lp_q = mk_editloop()
-lp_q.phase = "MEASURE"
-lp_q._call("load", {"path": "../pkg/AI-Geometry-Models/IFC/AI_Geometry_Input.ifc"}, "载入场景")
-for _f in (["sid"], ["sid", "dims"], ["sid", "bbox_lo"]):
-    lp_q._call("select", {"items": ["C002", "C003"], "fields": _f}, "换字段重查")
-check("同实体换字段重查 3 次还没到阈值", 
-      len([e for e in lp_q.L if e.get("kind") == "requery_warn"]), 0)
-lp_q._call("select", {"items": ["C002", "C003"], "fields": ["sid", "bbox_hi"]}, "第 4 次")
-_req = [e for e in lp_q.L if e.get("kind") == "requery_warn"]
-check("第 4 次触发 requery_warn", len(_req), 1)
-check("requery_warn 记下了是哪几个实体", sorted(_req[0]["payload"]["sids"]), ["C002", "C003"])
-
-# 7q. EDIT 里连续只读 → edit_stall_warn（T10 进 EDIT 后一次几何都没改）
+# 7p. EDIT 里连续只读 → edit_stall_warn（T10 进 EDIT 后一次几何都没改）
+#     注意「同一批实体反复查」那条检测**已被撤掉**：agent 每次把全部实体当 items 传，
+#     实体集合恒等而 where 不同、返回完全不同，全是误报。这里只留「一直不动手」这条。
 lp_r = mk_editloop()
 lp_r.phase = "EDIT"
 lp_r._call("load", {"path": "../pkg/AI-Geometry-Models/IFC/AI_Geometry_Input.ifc"}, "载入场景")
@@ -530,6 +518,14 @@ check("EDIT 里 5 步只读还没提醒",
 lp_r._call("select", {"items": ["C006"]}, "只读第 6 步")
 check("EDIT 里连续 6 步只读触发提醒",
       len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 1)
+# 第 7~11 步不重复喊同一句（每 6 步才提一次，否则变噪声）
+for _i, _sid in enumerate(["C007", "C008", "C009", "C010", "C011"]):
+    lp_r._call("select", {"items": [_sid]}, "只读第 %d 步" % (_i + 7))
+check("第 7~11 步不重复提醒",
+      len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 1)
+lp_r._call("select", {"items": ["C012"]}, "只读第 12 步")
+check("第 12 步再提醒一次",
+      len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 2)
 # 一旦真的动手改几何，计数要清零（几何变了，之前的只读不算数）
 lp_r._call("translate", {"sids": ["C001"], "delta": [0.1, 0.0, 0.0]}, "真的动手改")
 check("改了几何之后计数清零", lp_r._readonly_in_edit, 0)

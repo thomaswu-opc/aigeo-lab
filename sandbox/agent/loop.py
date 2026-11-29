@@ -85,32 +85,6 @@ STRUCT_TOOLS = {"select", "pick", "clusters", "principal_frame", "parts", "profi
                 "pockets", "levels", "openings", "assembly", "merge", "gaps", "contains"}
 
 
-def _arg_sids(args):
-    """入参里提到了哪几个实体（C###）—— 用来抓「同一批实体反复查」。
-
-    为什么不按参数签名判：T10 那 34 次 select 的参数各不一样（每次只换 fields），
-    签名检测一次都不会响；而「问的是哪几个实体」这件事，换个问法也躲不过。
-    同时要能穿过 items 里嵌的整条实体记录（模型常把 select 的返回原样塞回去）,
-    所以按值递归找，不假设结构。
-    """
-    found = set()
-
-    def walk(o):
-        if isinstance(o, str):
-            s = o.strip()
-            if 4 <= len(s) <= 12 and s[0] in "Cc" and s[1:].isdigit():
-                found.add(s.upper())
-        elif isinstance(o, dict):
-            for v in o.values():
-                walk(v)
-        elif isinstance(o, (list, tuple, set)):
-            for v in o:
-                walk(v)
-
-    walk(args)
-    return frozenset(found)
-
-
 def _out_fp(obs):
     """返回内容指纹：去掉编排层追加的引导字段后再哈希。"""
     if not obs:
@@ -376,7 +350,6 @@ class Loop:
         self._forced_from = set()   # 已被预算纪律代为推进过的阶段
         self.forced = 0             # 代为推进的次数（进报告，不藏）
         self._spin = 0              # 连续「没有带回新东西」的步数（换皮重问、命中缓存都算）
-        self._requery = {}          # (工具, 实体集合) -> (次数, bus.gen)：抓「换字段重查」
         self._readonly_in_edit = 0  # EDIT 里连续只读的步数（一直不动手就提醒 emit）
         self.role_evidence = []     # 每个「唯一命中」角色附带的判据反例覆盖
         self.families = {}          # 洞口族：族 id -> {wall, facts, label_scope}（审计依据）
@@ -949,37 +922,21 @@ class Loop:
         if same_as:
             step["hint"] = "返回与步骤 %s 完全相同" % same_as
             step["dup_of"] = same_as
-        # 「同一批实体、同一个工具」反复查：这是 T10 耗掉 85 轮的主要形态 ——
-        # 34 次 select 只换 fields（参数不同，签名检测不响）、16 次 profile 在
-        # 1.20/1.25/1.30/1.35 之间抖动（每次带回一点噪声，「无新数字」也不响）。
-        # 所以判据既不是「参数相同」也不是「没有新数字」，而是「问的是哪几个实体」:
-        # 换个问法、挪一点高度，都躲不过这一条。
-        # 只提示不拦：几何改过之后重查同一组实体是合法的，因此按 bus.gen 分段计数。
-        _sids = _arg_sids(args)
-        if _sids and name not in EDIT_TOOLS and name not in (
-                "emit", "answer", "plan_edit", "advance_phase"):
-            _gen = getattr(self.bus, "gen", 0)
-            _k = (name, _sids)
-            _n0, _g0 = self._requery.get(_k, (0, _gen))
-            _cnt = (0 if _g0 != _gen else _n0) + 1
-            self._requery[_k] = (_cnt, _gen)
-            if _cnt >= 4:
-                self.L.append("requery_warn", {"step": sid, "tool": name,
-                                               "sids": sorted(_sids), "count": _cnt})
-                step["hint"] = "%s 查这组实体已是第 %d 次" % (name, _cnt)
-                if isinstance(step.get("obs"), str) and step["obs"].rstrip().endswith("}"):
-                    step["obs"] = step["obs"].rstrip()[:-1] + (
-                        ',"_requery":"%s 查 %s 已经是第 %d 次，返回不会变。'
-                        '要推进就换正交判据（换量、换工具），或者把手上已有的数写进答案。"}'
-                        % (name, "/".join(sorted(_sids)), _cnt))
+        # 「同一批实体、同一个工具」反复查 —— 这条写了又撤了，记在这里免得再犯：
+        # 本来想抓 T10 那种「34 次 select 只换 fields」，判据取「入参里提到的实体集合」。
+        # 实测全是误报：agent 每次都把全部 20 个实体当 items 传，实体集合恒等，
+        # 而 where 不同 → 返回完全不同。更糟的是提示只能写「返回不会变」，
+        # 而它确实会变 —— 编排层说假话比不说更坏，T10 那轮 10 次误报之后很快报缺证。
+        # 「换了措辞、返回一字不差」这一类本来就有 dup_output 在抓，不需要重复造。
         # EDIT 里连续只读：T10 进了 EDIT 之后一次几何都没改，85 轮全花在 select/profile 上。
         # edit_loop_warn 抓的是「反复调同一个编辑工具」，这里补的是另一头 —— 一直不调。
+        # 每 6 步提醒一次（不是每步都提醒）：第 7、8、9 步连着喊同一句话只会变成噪声。
         if self.phase == "EDIT":
             if name in EDIT_TOOLS or name in ("emit", "load"):
                 self._readonly_in_edit = 0
             elif name not in ("plan_edit", "advance_phase"):
                 self._readonly_in_edit += 1
-                if self._readonly_in_edit >= 6:
+                if self._readonly_in_edit % 6 == 0:
                     self.L.append("edit_stall_warn", {"step": sid, "tool": name,
                                                       "count": self._readonly_in_edit})
                     step["hint"] = ("EDIT 里连续 %d 步只读，几何一次没动"
