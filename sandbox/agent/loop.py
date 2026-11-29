@@ -247,6 +247,20 @@ def _result_sids(out):
     return got
 
 
+def _catalog_line(name):
+    """工具目录的一行：`名字 —— 描述的第一句（截断）`。
+
+    只列名字时，规划阶段看到的是一个光秃秃的 "duplicate"，它没法判断这是「复制实体」
+    还是「复制文件」，于是宁可在 SURVEY 里分三轮簇去「找副本」也不去用它（T05 实测）。
+    带上半句描述的成本是每行 20~30 字，换来的是「有这个能力」变成「知道这个能力干什么」。
+    """
+    desc = (TOOLS.get(name) or {}).get("desc") or ""
+    head = re.split(r"[：。；]", desc.strip(), maxsplit=1)[0]
+    if len(head) > 34:
+        head = head[:34] + "…"
+    return "%s — %s" % (name, head) if head else name
+
+
 def _arg_sids(args):
     """从**已解析**的调用参数里取出被指的 sid 集合（sid / sids 两个键）。
 
@@ -403,6 +417,8 @@ class Loop:
         # 先触发的那条会把另一条的额度吃掉，等于只有一条真正生效（第五道就是这么来的）。
         self._cardkey_rejects = 0
         self.card_fields = card_field_groups(card_text)
+        # 「第一次报缺证先拦一次」的标记：写层任务一次都没动手时，先让它试一次编辑原语。
+        self._insuf_nudged = False
         # 审计总拒绝上限：真正该卡住重试的是**预算**，不是次数。固定 3 次会把「已经在一版一版
         # 收敛」的答案判死（2026-11-29 T03：每轮被拒集合 6→4→2 项，却只用掉 41/180 轮）。
         # 留这个绝对上限只为防「改一版退半步」的死循环，正常跑不到。
@@ -490,6 +506,15 @@ class Loop:
         也不替它决定哪个数填哪个键（那是它的活，也是审计要认的东西）。
         """
         rows = []
+        # 编辑之后，编辑前的测量就不再描述现在的几何了 —— 但草稿板把它们并列摆着，
+        # 模型会看到「原始中心 5.30」和「现在的中心 5.80」两个数，判定「账本自相矛盾」
+        # 然后放弃（T05 报缺证的理由之一就是这一条）。这里给编辑前的行打标，
+        # 让「两个数都对、只是描述不同时刻」变成看得见的事实。
+        last_edit = -1
+        for i, st in enumerate(self.steps):
+            if st.get("tool") in EDIT_TOOLS:
+                last_edit = i
+        pos = {st.get("id"): i for i, st in enumerate(self.steps)}
         for sid in self.measurements[-limit:]:
             st = next((x for x in reversed(self.steps) if x.get("id") == sid), None)
             if not st:
@@ -505,9 +530,11 @@ class Loop:
                 continue
             # 结论量排前面：模型一眼要看到的是 value / acute_deg，不是 witness 的坐标分量
             pairs.sort(key=lambda kv: 0 if kv[0] in self.NUM_KEYS else 1)
-            rows.append("  %s  %s(%s) → %s" % (
+            rows.append("  %s  %s(%s) → %s%s" % (
                 sid, st.get("tool"), (st.get("args") or "")[:60],
-                ", ".join("%s=%s" % kv for kv in pairs[:5])))
+                ", ".join("%s=%s" % kv for kv in pairs[:5]),
+                "   ← 编辑前测的，现在的几何可能已经不同"
+                if 0 <= pos.get(sid, -1) < last_edit else ""))
         if not rows:
             return None
         return ("你已经量到这些数（工具原样返回，直接引用，不要重算、不要凭记忆写）：\n"
@@ -603,7 +630,8 @@ class Loop:
             # 而 sweep_rotate 明明就在目录里，只是本阶段不放行。它没有说错，是它真的看不到。
             # 这里只把名字作为文本给出（不改门控、不改 API 的下发集合），并在标题里说清
             # 「本阶段不能调，规划时按它分解」，避免它以为现在就能调。
-            "tools_catalog": ([t["function"]["name"] for t in sch.tool_specs()]
+            "tools_catalog": ([_catalog_line(t["function"]["name"])
+                               for t in sch.tool_specs()]
                               if self.phase == "EDIT_PLAN" else None),
             "steps": self.steps,
             "last": self.steps[-1] if self.steps else None,
@@ -657,6 +685,27 @@ class Loop:
             self._advance(why)
             return
         if name == "declare_insufficient":
+            # 写层任务一次都没动过手就报缺证 —— 先拦一次。
+            # 动机：T05 卡写着「使用三个独立的房间副本」，模型把它读成「文件里应该已有三份」，
+            # 分簇找了三轮没找到，就直接报「副本不存在，无法规划」—— 而 duplicate / reset
+            # 就在工具目录里，它一次都没试。缺的通常不是证据，是「现场造出需要的结构」。
+            # 只拦一次：确实做不到的（工具确实缺原语）第二次照原样放行，并保留它的理由。
+            if (not self.read_only and not self.edits and not self.emitted
+                    and not self._insuf_nudged):
+                self._insuf_nudged = True
+                self.steps.append({
+                    "id": "s%d" % self.turn, "phase": self.phase, "tool": "declare_insufficient",
+                    "rejected": True, "why": why,
+                    "obs": "这次「缺证」没有采纳（只拦一次）：本题要求改动几何，但本次运行还"
+                           "**没有调用过任何编辑原语、也没有落盘**。缺的常常不是证据，而是"
+                           "「现场造出需要的结构」——需要一份副本就 duplicate，需要回到干净状态"
+                           "就 reset，需要改形状就 translate / stretch_axis / rotate_axis / "
+                           "cut_plane / reopen_round / to_cylinder。写层工具目录见本阶段上下文。"
+                           "先动手试一次再判断；确实做不到，就再报一次缺证，并写明是哪个工具、"
+                           "哪一步做不到、缺的是哪种几何能力。",
+                })
+                self.L.append("insufficient_nudged", {"reason": why[:300]})
+                return
             self.L.append("declare_insufficient", {"reason": why,
                                                    "missing": act.get("missing", [])})
             self.status = "INSUFFICIENT_EVIDENCE"
@@ -861,7 +910,12 @@ class Loop:
 
         # EDIT 空转硬拒：软提醒（每 6 步一次）写进观察之后，只读调用就不再执行。
         # 判定放在 resolve 之前 —— 参数写错也照样拒，因为问题不是参数，是「这时不该量」。
+        #
+        # 只在**本次运行一次编辑都没做过**时启用。T10 的病根是「进了 EDIT 一步没改」；
+        # 而改过之后的量测是合法动作（改完要复核）。实测 T05 已经真的改过、只是要连量
+        # 5 项验证，被这条连拒 4 次，量出来的 clearance/footprint 全部作废、还得重做。
         if (self.phase == "EDIT" and name not in EDIT_TOOLS and name != "emit"
+                and not self.edits
                 and self._readonly_in_edit >= self._edit_ro_hard
                 and self._edit_ro_rejects < 4):
             self._edit_ro_rejects += 1

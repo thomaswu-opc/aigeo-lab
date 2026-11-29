@@ -428,7 +428,11 @@ def main():
         reps = int(args[args.index("--reps") + 1])
     only = []
     if "--only" in args:
-        only = [x.upper() for x in args[args.index("--only") + 1:] if x]
+        # 两种写法都要认：`--only T01_1,T01_3`（文档里的写法）和 `--only T01_1 T01_3`。
+        # 只按空格切时，逗号那版会被当成一个叫 "T01_1,T01_3" 的编号，
+        # 于是所有用例都匹配不上、静默输出一张空表（踩过）。
+        raw = args[args.index("--only") + 1:]
+        only = [x.upper() for tok in raw for x in tok.split(",") if x]
     report_only = "--report" in args
     raw = "--raw" in args          # 用 tasks/raw/ 的纯净版卡 + 宽松判据
 

@@ -907,7 +907,8 @@ def t_reopen_round(bus, sid, center, area, segments=48):
        "n": "int 复制几份（默认 1，上限 8）"},
       pre="实体已加载；n ≥ 1",
       degrade="复制只做刚体拷贝（不改位置、不改形状）；要复制后各自平移，复制完再用 translate 分别移动",
-      returns="{copies:[{copy, map{原sid:新sid}, sids[], bbox}], n, n_new, next_sid}",
+      returns="{copies:[{copy, map{原sid:新sid}, sids[], bbox}], n, n_new, new_sids[], "
+              "map{n=1 时}, next_sid}",
       unit="m")
 def t_duplicate(bus, sids, n=1):
     src = _sids(bus, sids)
@@ -935,10 +936,20 @@ def t_duplicate(bus, sids, n=1):
         copies.append({"copy": c + 1, "map": mp, "sids": list(mp.values()),
                        "bbox": [_f(lo), _f(hi)]})
     _drop_descache(bus)
-    return {"copies": copies, "n": len(copies), "n_new": len(copies) * len(src),
-            "source_bbox": [_f(lo0), _f(hi0)], "next_sid": _next_sid(bus),
-            "note": "副本几何与原实体逐顶点相同；后续对副本的任何编辑都不影响原实体。"
-                    "副本编号是新分配的，可以用 copies[k].sids 里的编号引用。"}
+    # 新编号必须放在**观察层不会裁剪的位置**：copies 是「清单里的 dict」，观察层按实体
+    # 字段白名单（sid/dims/cx/cy…）过滤，map / sids 会被整条丢掉 —— 实测 T05 的 agent
+    # 看到 {"copies":[{"bbox":…}]}，据此断言「duplicate 没有生成副本，场景里没有 C025」，
+    # 于是整题报缺证。所以这里额外在**顶层**给 map（dict）与 new_sids（字符串列表），
+    # 两者都不在裁剪路径上。
+    flat = [sid for c in copies for sid in c["sids"]]
+    out = {"copies": copies, "n": len(copies), "n_new": len(flat),
+           "new_sids": flat, "next_sid": _next_sid(bus),
+           "source_bbox": [_f(lo0), _f(hi0)],
+           "note": "副本几何与原实体逐顶点相同；后续对副本的任何编辑都不影响原实体。"
+                   "新编号见 new_sids（按 copies 顺序排列）；下一份副本会从 next_sid 继续编号。"}
+    if len(copies) == 1:
+        out["map"] = copies[0]["map"]          # {原 sid: 新 sid}，n=1 时直接给映射
+    return out
 
 
 @tool("reset",

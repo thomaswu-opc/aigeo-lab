@@ -80,12 +80,12 @@ python studio.py export --runs ag_ifc,edit09,edit02   # 单文件快照，双击
 
 | 路由 | 内容 |
 |---|---|
-| `#/` | 赛事要求怎么读（输入只有两样东西 / 答案要能追证 / 写层交文件 / 换皮还成立）、七阶段与三层架构、能力面（度量/关系/运动/写层各自做到哪一步）、40 个工具（点开看前置条件、返回物、降级路径） |
+| `#/` | 赛事要求怎么读（输入只有两样东西 / 答案要能追证 / 写层交文件 / 换皮还成立）、七阶段与三层架构、能力面（度量/关系/运动/写层各自做到哪一步）、44 个工具（点开看前置条件、返回物、降级路径） |
 | `#/lab` | 三栏实验场：左=工具映射，中=出题与过程，右=画面/读写层/答案 |
 
 `#/lab` 三栏各自解决一件事：
 
-- **左：工具映射。** 40 个工具按「它回答什么问题」分五组，右侧是这一轮的实际调用次数；
+- **左：工具映射。** 44 个工具按「它回答什么问题」分五组，右侧是这一轮的实际调用次数；
   agent 调到哪个，哪个亮起来，回放游标走到哪也跟到哪。点一行 = 只看这个工具的调用。
 - **中：对话与过程。** 顶部是出题入口（一段自然语言 + 模型下拉/上传），下面是逐步的「为什么 + 参数 +
   返回摘要」。阶段条显示各阶段条数，点击跳到该阶段第一步；底部回放条有播放/单步/拖动/倍速/
@@ -191,12 +191,13 @@ python studio.py export --runs ag_ifc,edit09,edit02   # 单文件快照，双击
 | **预算 / 停滞** | `max_turns`(声明) + `hard_turns`(终止) / `_sig_count` | **两层预算**：`max_turns`是声明预算，驱动收口提示与策略里 budget_left（剩余 ≤15% 时催交卷）；`hard_turns`（默认 max_turns×1.5）才是真正硬停判据，容错区 `[max_turns, hard_turns)` 让"就差一两轮"的任务跑完，最终状态打 `BUDGET_OVERRUN`（非纯失败，供事后减分）。`--grace-turns`/`--grace-wall`可显式配置容错额度。收尾状态按「被什么挡住」命名：`OK`/`GATE_BLOCKED`/`AUDIT_FAILED`/`BUDGET_EXHAUSTED`/`BUDGET_OVERRUN`/`STALLED`。几何被改过之后签名计数清空 —— 「改前量一次、改后量一次」是写层最该做的动作，不能判成原地打转 |
 | **语义记忆 facts / 结果 memo** | `loop._extract_facts` / `loop._memo_result` | **过程可压缩、结论必须保留**。观察滑出 `keep_full=4` 窗口会被压成一行表格，若只存原始观察，语义结论（哪面墙是门墙、哪个是框）就跟着丢 —— agent 推出「门墙是 C005」后算夹角又用 C006，自己跟自己矛盾（实测 T01-3 答 25°≠65°）。`_extract_facts` 从 `openings`(grounded/sill_z)、`assembly`(wall/grounded/opening)、`select`(dims 最薄边>0.05m=框) 提炼参照物身份判据，固化进 `self.facts`；`_memo_result` 每步核心结论提炼成结构化 JSON。两者每轮随 `ctx` 传给 LLM（`policy._messages` 渲染「已确认的语义事实，不要推翻」）。**只做搬移+标准化，不替 agent 选词** |
 | **EDIT_PLAN 先规划再动手** | `PHASES` 加 `EDIT_PLAN` / `plan_edit` / `_handle_plan_edit` / `_plan_sig` | 写层任务进 EDIT 前必须先 `plan_edit` 把主任务卡按 EDIT 白名单分解成 checklist（每项 tool/sids/target，**最后一项必须是 emit**），再 `advance_phase` 进 EDIT 逐项执行、每完成一项自动打勾。治两类失败：① 改完忘 emit（清单末项就是 emit，漏不掉）；② 反复做无关 edit（同一 (tool,sids) 签名 ≥2 次判 `edit_loop_warn`，打断并提示回下一个未完成项）。**左挪 1mm 再右挪 1mm 这种对最终成果无影响的无效 edit，反复做就是死循环，必须打断**。`_plan_sig` 只对 tool+sids 签名（不含 target —— target 措辞会抖，误判成「清单变了」逼 agent 重发，实测同一份 13 项清单重发 15 次）；清单没变直接提示 advance_phase，不再重发 |
-| **emit 硬门控** | `_dispatch` 在 `_call` 前 + `_emit_gate_rejects` | 清单未完成占比 >50% 时拒 emit（最多 2 次后放行）。T06 三轮 agent 都只做「加宽到 6.0」就 emit（跳过最难的 reopen_round 和整个 5.4 阶段），软提示拦不住 —— 硬拦逼它回头补，但设上限防死锁（清单里有的项确实做不了） |
+| **emit 硬门控** | `_dispatch` 在 `_call` 前 + `_emit_gate_rejects` / `_done_at_emit` | 清单未完成占比 >50% 时拒 emit（最多 2 次后放行）。T06 三轮 agent 都只做「加宽到 6.0」就 emit（跳过最难的 reopen_round 和整个 5.4 阶段），软提示拦不住 —— 硬拦逼它回头补，但设上限防死锁（清单里有的项确实做不了）。**多产物清单例外**：清单里有 ≥2 个 `emit`（如「三个位置各一个文件」，T05）时不再按整体完成率拦 —— 做完第一份就落盘是题目要求的动作，改成判「自上次落盘以来有没有新改动」（`done_n > _done_at_emit`） |
 | **select 旧指纹提醒** | `_call` 里 select 返回后比对 `bus.scene` 的 `Solid.bbox()` | 方案 2：agent 把上一轮 select 输出原样回传、而几何期间已被 edit 工具改过 → `d.update(it)` 让旧字段覆盖场景重算，select 说旧 bbox、mesh_health 说新 bbox，agent 判「状态矛盾」放弃。这里只**提醒不拦**（可能是 principal_frame 参照系坐标，那是合法用法）：任一轴偏差 >5mm → 打 `stale_fingerprint` 事件 + 提示改用纯 sid 重查。方案 1（改「场景优先」）会破坏 principal_frame 参照系筛选，已回退 |
 | **第五道审计（有数没整理）** | `_audit`：`n_claims==0` 且 `_has_numbers()` | 前面四道各拦一种「没交」：空 / 全 null / 只有 note / 键全在值全空。这条拦最隐蔽的一种 —— values 非空、有字符串结论，但**一个可核对的数值都没写进 values**（claims 为空），而本次运行明明量出过数。贴 draft board 逼 agent 把量到的数整理进具体键，**不替它决定哪个数填哪个键**。拒两次，且**用自己的计数器** `_draft_rejects` —— 之前与「填 null」共用 `_null_rejects`，任一条先响就把另一条额度吃掉，等于只有一条真正生效。纯识别任务（语义标签）claims 为空但 `_has_numbers` 也为空，不触发 |
 | **审计重试按预算不按次数** | `_audit_retry_left`：`_audit_reject_max=8` + `hard_turns`/`hard_wall` 余量 | 原来拒满 3 次就判 `AUDIT_FAILED`，而 T03 每轮被拒集合都在收敛（6→4→2 项）、只用掉 41/180 轮 —— 按次数判死等于把「正在收敛」误判成「不会改」。现在只要轮次（>4）与墙钟（>15s）还有余量就再给一版，绝对上限 8 次防「改一版退半步」 |
 | **占位符不算交卷** | `_PLACEHOLDERS` / `_is_placeholder` | T08 交 `chair_shift_m="未知"`，被拒一次后原样再交就被放过，`status=OK` 而三个关键量全是「未知」。原因是 null 检查与第五道审计共用一个「只拒一次」的计数。现在占位词收成一份词表（原来两处不一致，T08 正好卡在缝里）、判据覆盖 None/空串/「未知/待定/未测/N/A/unknown」等，拒两次并提示「确实量不出来就把这一项写进 unknowns 说明缺哪一步」 |
-| **EDIT 里只读不动手（`edit_stall_warn`）** | `_readonly_in_edit`：EDIT 里连续只读满 6 步提醒，之后每 6 步一次 | `edit_loop_warn` 抓的是「反复调同一个编辑工具」，这条补另一头 —— 一直不调。T10 进 EDIT 后一次几何都没改，85 轮全花在 `select`/`profile` 上直到 STALLED。提醒「要么现在改，要么把手头成果 emit 落盘」，只提示不拦。改一次几何就清零（改后重量是合法的）；不每步都喊 —— 第 7、8、9 步连着重复同一句只是噪声 |
+| **第六道审计（卡面键不齐）** | `_audit` + `card_field_groups(card_text)` + `_missing_card_keys` | 前五道拦的都是「没交 / 交的是空壳」，这条拦「只交了一部分就喊完成」：T04 有一轮只交 `room_count`/`furniture_count`/`door_count` 三个计数，前五道全放行，`status=OK` 而卡上要求的答案一个都没给。判据直接**从任务卡的「答案字段名」表里抽**（只认表格第一格的反引号标识符），编排层不认识任何具体字段名；改成新题只是换卡。给两条出口：把键补上（贴 draft board 里的数），或把缺的那项写进 `unknowns` 点名说明缺哪一步 —— 后者放行，「确实量不出来」是诚实交代。**用自己的计数器** `_cardkey_rejects`（拒两次） |
+| **EDIT 空转硬拒** | `_readonly_in_edit` + `_edit_ro_rejects` | 软提醒（每 6 步一次）写进观察之后，只读调用**不再执行**：T10 进 EDIT 后 85 轮全花在 `select`/`profile` 上，提醒写了没人听 —— 提示只是建议，拒绝才是约束。上限 4 次（拒到底会让整题卡死，拒完放行退化成原行为），且**不退轮**：拒绝要真的花掉一轮，预算压力才会把它推回编辑/落盘 |
 | **换字段重查（`requery_warn`，已撤）** | 曾按「同一工具 + 同一实体集合」计数 | 本想抓 T10 那 34 次只换 `fields` 的 `select`，实测全是误报：agent 每次都把全部 20 个实体当 `items` 传，实体集合恒等，而 `where` 不同 → 返回完全不同。提示只能写「返回不会变」，但它确实会变 —— **编排层说假话比不说更坏**，T10 那轮 10 次误报后很快报缺证。而「换措辞、返回一字不差」本来就有 `dup_output` 在抓 |
 
 ## 写层（EDIT）：改完必须落盘再读回
@@ -216,7 +217,7 @@ python studio.py export --runs ag_ifc,edit09,edit02   # 单文件快照，双击
 （拿原始模型重读一遍是看没改过的东西）。落盘格式为单文件 glTF（内嵌 base64 缓冲）或 OBJ，
 读回时沿 `asset.extras.unit` 恢复单位，不走对角线先验。
 
-四条编辑原语，全部与任务无关：
+四条编辑原语加上三条**场景级**原语，全部与任务无关：
 
 | 工具 | 做什么 | 用在 |
 |---|---|---|
@@ -225,6 +226,9 @@ python studio.py export --runs ag_ifc,edit09,edit02   # 单文件快照，双击
 | `cut_plane` | 半空间逐三角裁剪 + 切口接环 + 耳切封口 | T-07 球切平 |
 | `reopen_round` | 把矩形开口按面积重建为圆（半径由实际采样点的多边形面积反算）。重建后按**有符号体积**判朝向：`signed_volume<0` 则整体翻面，保证壳体外法向朝外 | T-06 方窗改圆窗 |
 | `rotate_axis` | 绕任意轴整体旋转（Rodrigues），返回前后包围盒与最大位移 | T-08 把虚掩的门摆回关闭位、T-10 调整火箭朝向 |
+| `duplicate` | 把一组实体深拷贝成新的独立实体（编号顺延、几何逐顶点相同、原实体不动），返回 `原sid→新sid` 映射 | T-05「三个独立的房间副本」；没有它就只能在同一个椅子上挪三次，挪到第二处时第一处的证据已被自己毁掉 |
+| `reset` | 把整个场景退回 `load` 那一刻（`bus.pristine` 快照），撤销本次全部编辑与副本；已落盘文件不动 | 同一份原始模型上试多套改法，不必重新 `load` |
+| `to_cylinder` | 把轴对齐的板/块换成同轴圆柱，给 `hollow_area` 则换成圆环；横截面积由实际采样多边形**反算**，沿轴长度不变；外壳朝向按有符号体积自检 | T-06 方玻璃→圆玻璃、方窗框→圆窗框、方洞口盒→圆柱洞口 |
 
 `stretch_axis` 是「参数化」的全部秘密：一张锚点表同时决定地板、后墙、右墙、窗框、画框的位移，
 加宽只是换表里的两个数。后墙必须给四段锚点（洞左拉伸/洞身平移/洞右拉伸），
@@ -363,14 +367,15 @@ viz/probe.mjs      CDP 探针：读页面运行时状态与异常（CDP_PORT 可
 viz/snap.mjs       元素截图（CAM= 可预设机位），看三维画得对不对
 ```
 
-## 40 个工具
+## 44 个工具
 
 读 / 关系（12）：`load` `clusters` `principal_frame` `select` `pick` `merge` `contains` `gaps`
 `distance` `rank` `sphere_region` `contact_area`
 
 分析（3）：`section` `segment` `openings`
 
-写（5）：`translate` `stretch_axis` `cut_plane` `reopen_round` `rotate_axis`
+写（8）：`translate` `stretch_axis` `cut_plane` `reopen_round` `rotate_axis`
+`duplicate` `reset` `to_cylinder`
 
 判据 / 产出（5）：`mesh_health` `footprint` `clearance` `opening_edge` `emit`
 

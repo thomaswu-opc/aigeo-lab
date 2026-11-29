@@ -390,14 +390,18 @@ def _snap_deep(o):
     return snap_number(o)
 
 
-def _slim_rows(rows, nd=None):
+def _slim_rows(rows, nd=None, keys=None):
     """把一串实体指纹压成「一行一个实体」。只在原样塞不下时才用。
 
     数值压到 3 位小数：几何判据的分辨率是毫米，第 4 位以后只有浮点噪声
     （"1.999999" 这种）。不压的话 20 条实体总长 3554 字符，刚好越过 3224 的预算，
     于是退化成「只显示前 5 条」—— 而「逐项列举」类任务就再也凑不齐 16 个实体。
+
+    keys 可指定更窄的字段集：clusters 的「组成员」只需要编号、三边、落地标高与填充率，
+    带全部 14 个键会把 16 件的组撑到 2.9 KB，整个 groups 仍然放不下。
     """
     nd = SLIM_ND if nd is None else nd
+    keys = tuple(keys) if keys else _SLIM_KEYS
 
     def _r(v):
         if isinstance(v, bool) or not isinstance(v, float):
@@ -408,7 +412,7 @@ def _slim_rows(rows, nd=None):
     out = []
     for it in rows:
         if isinstance(it, dict) and "sid" in it and ("d0" in it or "dims" in it):
-            out.append({k: _r(it[k]) for k in _SLIM_KEYS if k in it})
+            out.append({k: _r(it[k]) for k in keys if k in it})
         else:
             out.append(it)
     return out
@@ -439,6 +443,16 @@ def observe(name, out, max_items=None, max_chars=None):
                     stats["n"] = len(out[key])
 
     t = _snap_deep(_trim(out))
+    # clusters 的 groups 是「一组的成员清单」——它回答的是「谁和谁在一组」，
+    # 不是每件实体的完整测量。把 16 件的完整指纹塞进每组，输出能到 14 KB，
+    # 观察层只好把 groups 截成 1/3 —— 模型于是看不到另外两组，反复重跑 clusters
+    # （T05 一轮里跑了 8 次分簇，每次都被截断，最后据此报「找不到第二、三个副本」）。
+    # 这里只压「组成员」这一层：组本身（n/sids/bbox/span/separation）原样保留。
+    if isinstance(t, dict) and isinstance(t.get("groups"), list):
+        for g in t["groups"]:
+            if isinstance(g, dict) and isinstance(g.get("items"), list) and len(g["items"]) > 4:
+                g["items"] = _slim_rows(g["items"], keys=("sid", "d0", "d1", "d2",
+                                                          "z_min", "fill"))
     if isinstance(t, dict):
         notes = []
         for key in list(t):
