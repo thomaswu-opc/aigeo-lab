@@ -167,9 +167,15 @@ loop8._audit("a1", ans)
 check("半空答案被拒一次", loop8.audit_rejects, 1)
 rej = [x for x in loop8.steps if x.get("id") == "audit"][-1]
 check("驳回理由里带着实测值", "0.6965" in rej["obs"], True)
-# 第二次放行（有些项确实量不出来，不能死锁）
+# 原样再交一次仍被拒：null 一个字没改，还是不算交卷。
+# （旧策略是「只拒一次、第二次放过」—— 实测 T08 就是靠这个把 chair_shift_m="未知"
+#   蒙过去的：status=OK，三个关键量全是「未知」。现在给两版去改。）
 loop8._audit("a2", ans)
-check("第二次不再拒同一条", loop8.audit_rejects, 1)
+check("原样再交仍被拒", loop8.audit_rejects, 2)
+# 把量到的数填进去就放行
+loop8._audit("a3", {"values": {"chair": "C017", "min_distance_chair_to_door_leaf_m": 0.6965},
+                    "unknowns": [], "evidence": ["d1"]})
+check("补上数值后放行", loop8.audit_rejects, 2)
 
 # 7o. 第五道审计：有数没整理进 values —— claims 为空（一个可核对数值都没写）但量出过数
 #     实测 T02 交 {"probe":"check"}（只有字符串探针、n_claims=0），四道检查全放行、漏网。
@@ -498,6 +504,35 @@ check("stale 步骤 hint 提示改用纯 sid 重查", len(_h) >= 1, True)
 lp_k._call("select", {"items": [{"sid": "C004"}], "where": {}},
            "用纯 sid 重查（正确做法）")
 check("纯 sid 回查不再触发 stale_fingerprint", len(stale_ev), 1)
+
+# 7p. 同一批实体换字段重查 → requery_warn（T10 的形态：34 次 select 只换 fields）
+#     签名检测抓不到（参数各不相同），「无新数字」也抓不到（返回带一点噪声）。
+lp_q = mk_editloop()
+lp_q.phase = "MEASURE"
+lp_q._call("load", {"path": "../pkg/AI-Geometry-Models/IFC/AI_Geometry_Input.ifc"}, "载入场景")
+for _f in (["sid"], ["sid", "dims"], ["sid", "bbox_lo"]):
+    lp_q._call("select", {"items": ["C002", "C003"], "fields": _f}, "换字段重查")
+check("同实体换字段重查 3 次还没到阈值", 
+      len([e for e in lp_q.L if e.get("kind") == "requery_warn"]), 0)
+lp_q._call("select", {"items": ["C002", "C003"], "fields": ["sid", "bbox_hi"]}, "第 4 次")
+_req = [e for e in lp_q.L if e.get("kind") == "requery_warn"]
+check("第 4 次触发 requery_warn", len(_req), 1)
+check("requery_warn 记下了是哪几个实体", sorted(_req[0]["payload"]["sids"]), ["C002", "C003"])
+
+# 7q. EDIT 里连续只读 → edit_stall_warn（T10 进 EDIT 后一次几何都没改）
+lp_r = mk_editloop()
+lp_r.phase = "EDIT"
+lp_r._call("load", {"path": "../pkg/AI-Geometry-Models/IFC/AI_Geometry_Input.ifc"}, "载入场景")
+for _i, _sid in enumerate(["C001", "C002", "C003", "C004", "C005"]):
+    lp_r._call("select", {"items": [_sid]}, "只读第 %d 步" % (_i + 1))
+check("EDIT 里 5 步只读还没提醒",
+      len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 0)
+lp_r._call("select", {"items": ["C006"]}, "只读第 6 步")
+check("EDIT 里连续 6 步只读触发提醒",
+      len([e for e in lp_r.L if e.get("kind") == "edit_stall_warn"]), 1)
+# 一旦真的动手改几何，计数要清零（几何变了，之前的只读不算数）
+lp_r._call("translate", {"sids": ["C001"], "delta": [0.1, 0.0, 0.0]}, "真的动手改")
+check("改了几何之后计数清零", lp_r._readonly_in_edit, 0)
 
 print("\n%d 通过 / %d 失败" % (ok, fail))
 sys.exit(1 if fail else 0)

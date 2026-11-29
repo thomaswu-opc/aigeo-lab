@@ -58,12 +58,57 @@ PHASES = ["SURVEY", "IDENTIFY", "MEASURE", "EDIT_PLAN", "EDIT", "DIFF", "VERIFY"
 # 两处用同一份，才不会出现"范围外的词审计看不见"。
 SCOPE_LABELS = ("门", "窗", "落地窗", "无法区分")
 
+# 「这个键等于没填」的占位符。审计有两处要判它（values 是否算交卷、哪些键其实是空的），
+# 各写一份词表迟早会漂：T08 就交过 chair_shift_m="未知"，一处认、一处不认，结果判了 OK。
+# 统一成一份，且大小写/空白归一后再比。
+_PLACEHOLDERS = {
+    "", "未知", "无", "待定", "未测", "未测出", "无法确定", "无法测得", "无法判断",
+    "none", "null", "n/a", "na", "unknown", "tbd", "—", "-", "?", "？",
+}
+
+
+def _is_placeholder(x):
+    """值是不是「等于没填」：None / 空串 / 各类占位词。列表和字典按空不空判。"""
+    if x is None:
+        return True
+    if isinstance(x, str):
+        return x.strip().lower() in _PLACEHOLDERS
+    if isinstance(x, (list, dict, tuple)):
+        return len(x) == 0
+    return False
+
 # 「结构类」只读工具：它们的返回是**集合或形状**，同一份返回就意味着同一个问题。
 # 换个措辞（items 从 sid 换成指纹、label 换个名）签名会变，但产物一字不差 ——
 # 这正是现有「参数相同」检测的盲区。测量类工具不在此列：同一个距离在两个对称面上
 # 重复出现是合法的，那里用「有没有新数字」判断更准（见 _note_fresh_numbers）。
 STRUCT_TOOLS = {"select", "pick", "clusters", "principal_frame", "parts", "profile",
                 "pockets", "levels", "openings", "assembly", "merge", "gaps", "contains"}
+
+
+def _arg_sids(args):
+    """入参里提到了哪几个实体（C###）—— 用来抓「同一批实体反复查」。
+
+    为什么不按参数签名判：T10 那 34 次 select 的参数各不一样（每次只换 fields），
+    签名检测一次都不会响；而「问的是哪几个实体」这件事，换个问法也躲不过。
+    同时要能穿过 items 里嵌的整条实体记录（模型常把 select 的返回原样塞回去）,
+    所以按值递归找，不假设结构。
+    """
+    found = set()
+
+    def walk(o):
+        if isinstance(o, str):
+            s = o.strip()
+            if 4 <= len(s) <= 12 and s[0] in "Cc" and s[1:].isdigit():
+                found.add(s.upper())
+        elif isinstance(o, dict):
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, (list, tuple, set)):
+            for v in o:
+                walk(v)
+
+    walk(args)
+    return frozenset(found)
 
 
 def _out_fp(obs):
@@ -312,7 +357,12 @@ class Loop:
         self._closing = False       # 是否已进入收口窗口（预算将尽，必须交卷）
         self._sid_n = 0             # 步骤号计数器（与 turn 解耦）
         self._free = 0              # 已退还的轮次数（重复只读调用不烧预算）
-        self._null_rejects = 0      # 「量到了却填 null」被拒的次数（只拒一次，防死锁）
+        self._null_rejects = 0      # 「量到了却填 null / 占位符」被拒的次数（最多 2 次，防死锁）
+        self._draft_rejects = 0     # 第五道「有数没整理进 values」被拒的次数（与上一条各算各的）
+        # 审计总拒绝上限：真正该卡住重试的是**预算**，不是次数。固定 3 次会把「已经在一版一版
+        # 收敛」的答案判死（2026-11-29 T03：每轮被拒集合 6→4→2 项，却只用掉 41/180 轮）。
+        # 留这个绝对上限只为防「改一版退半步」的死循环，正常跑不到。
+        self._audit_reject_max = 8
         self.closing_note = None    # 收口提示（进上下文，也进账本）
         self.plan_note = None       # 规划收紧提示（清单没变就别重发，进上下文）
         self._last_plan_sig = None  # 上一次 plan_edit 的清单签名（判"清单没变"）
@@ -326,6 +376,8 @@ class Loop:
         self._forced_from = set()   # 已被预算纪律代为推进过的阶段
         self.forced = 0             # 代为推进的次数（进报告，不藏）
         self._spin = 0              # 连续「没有带回新东西」的步数（换皮重问、命中缓存都算）
+        self._requery = {}          # (工具, 实体集合) -> (次数, bus.gen)：抓「换字段重查」
+        self._readonly_in_edit = 0  # EDIT 里连续只读的步数（一直不动手就提醒 emit）
         self.role_evidence = []     # 每个「唯一命中」角色附带的判据反例覆盖
         self.families = {}          # 洞口族：族 id -> {wall, facts, label_scope}（审计依据）
         self.assembly_steps = []    # 算出族的那些步骤 id（语义标签必须引用它们）
@@ -897,6 +949,48 @@ class Loop:
         if same_as:
             step["hint"] = "返回与步骤 %s 完全相同" % same_as
             step["dup_of"] = same_as
+        # 「同一批实体、同一个工具」反复查：这是 T10 耗掉 85 轮的主要形态 ——
+        # 34 次 select 只换 fields（参数不同，签名检测不响）、16 次 profile 在
+        # 1.20/1.25/1.30/1.35 之间抖动（每次带回一点噪声，「无新数字」也不响）。
+        # 所以判据既不是「参数相同」也不是「没有新数字」，而是「问的是哪几个实体」:
+        # 换个问法、挪一点高度，都躲不过这一条。
+        # 只提示不拦：几何改过之后重查同一组实体是合法的，因此按 bus.gen 分段计数。
+        _sids = _arg_sids(args)
+        if _sids and name not in EDIT_TOOLS and name not in (
+                "emit", "answer", "plan_edit", "advance_phase"):
+            _gen = getattr(self.bus, "gen", 0)
+            _k = (name, _sids)
+            _n0, _g0 = self._requery.get(_k, (0, _gen))
+            _cnt = (0 if _g0 != _gen else _n0) + 1
+            self._requery[_k] = (_cnt, _gen)
+            if _cnt >= 4:
+                self.L.append("requery_warn", {"step": sid, "tool": name,
+                                               "sids": sorted(_sids), "count": _cnt})
+                step["hint"] = "%s 查这组实体已是第 %d 次" % (name, _cnt)
+                if isinstance(step.get("obs"), str) and step["obs"].rstrip().endswith("}"):
+                    step["obs"] = step["obs"].rstrip()[:-1] + (
+                        ',"_requery":"%s 查 %s 已经是第 %d 次，返回不会变。'
+                        '要推进就换正交判据（换量、换工具），或者把手上已有的数写进答案。"}'
+                        % (name, "/".join(sorted(_sids)), _cnt))
+        # EDIT 里连续只读：T10 进了 EDIT 之后一次几何都没改，85 轮全花在 select/profile 上。
+        # edit_loop_warn 抓的是「反复调同一个编辑工具」，这里补的是另一头 —— 一直不调。
+        if self.phase == "EDIT":
+            if name in EDIT_TOOLS or name in ("emit", "load"):
+                self._readonly_in_edit = 0
+            elif name not in ("plan_edit", "advance_phase"):
+                self._readonly_in_edit += 1
+                if self._readonly_in_edit >= 6:
+                    self.L.append("edit_stall_warn", {"step": sid, "tool": name,
+                                                      "count": self._readonly_in_edit})
+                    step["hint"] = ("EDIT 里连续 %d 步只读，几何一次没动"
+                                    % self._readonly_in_edit)
+                    if isinstance(step.get("obs"), str) and step["obs"].rstrip().endswith("}"):
+                        step["obs"] = step["obs"].rstrip()[:-1] + (
+                            ',"_edit_stall":"你在 EDIT 里连续 %d 步只做只读调用，几何一次没改。'
+                            '这一阶段的产物是「改过的几何 + emit 出来的文件」：要么现在调用'
+                            '编辑工具（translate/stretch_axis/cut_plane/rotate_axis/reopen_round），'
+                            '要么把手头的成果 emit 落盘。继续量下去不会让模型变。"}'
+                            % self._readonly_in_edit)
         self.steps.append(step)
         if same_as:
             self._maybe_force(sid, step, "连续 %d 步返回与已有步骤完全相同" % self._spin)
@@ -1709,7 +1803,7 @@ class Loop:
                 "rejected": True, "why": "未 emit 落盘",
                 "obs": problems_extra,
             })
-            if self.audit_rejects >= 3:
+            if not self._audit_retry_left():
                 self._finish("AUDIT_FAILED")
             else:
                 self.L.append("phase", {"from": self.phase, "to": "EDIT",
@@ -1815,22 +1909,13 @@ class Loop:
         _META = {"note", "notes", "说明", "comment", "remark"}
 
         def _substantive(xs):
-            """values 里有没有真正的结论：至少一个不是 None / 空串 / 空容器。
+            """values 里有没有真正的结论：至少一个不是 None / 空串 / 占位词。
 
             实测 T02 交过 box_edge_m=null、sphere_radius_m=null —— 键名齐全，值全是 null。
             审计只管「数字有没有出处」，null 不是数字，于是拦不住；它看起来像交了答案，
             实际一个量都没给。T08 交了 chair_shift_m="未知"，同一类。
             """
-            for x in xs.values():
-                if isinstance(x, (list, dict)):
-                    if x:
-                        return True
-                elif isinstance(x, str):
-                    if x.strip() and x.strip() not in ("未知", "无", "none", "null", "None"):
-                        return True
-                elif x is not None:
-                    return True
-            return False
+            return any(not _is_placeholder(x) for x in xs.values())
         _vals = ans.get("values")
         if isinstance(_vals, dict) and _vals and set(_vals) <= _META:
             problems.append("values 里只有说明文字（%s），没有结论本身 —— 把结果写到具体键上"
@@ -1839,13 +1924,14 @@ class Loop:
         if isinstance(_vals, dict) and _vals and not _substantive(_vals):
             problems.append("values 里的键都在，但值全是 null / 空 / 「未知」—— 这不算交卷。"
                             "量出来就写数（每个数要有工具出处），量不出来就把这一项写进 unknowns")
-        # 「量到了却填 null」：这不是编造（审计本来就拦编造），是**交付断层**。
+        # 「量到了却填 null / 占位词」：这不是编造（审计本来就拦编造），是**交付断层**。
         # live_1126_103948 三道 distance 全成功、angle 给出 acute_deg=65，交卷时这几个键却
         # 全是 null，unknowns 的理由是「工具未返回可用数值」—— 与账本直接矛盾。
-        # 只拒一次：有些项确实量不出来，第二次允许它带着真实理由放过。
-        if isinstance(_vals, dict) and _vals and self._has_numbers() and self._null_rejects < 1:
-            nulls = [k for k, x in _vals.items()
-                     if x is None or (isinstance(x, str) and x.strip() in ("", "未知", "无", "null", "None"))]
+        # 拒两次而不是一次：T08 交 chair_shift_m="未知" 被拒一次后原样再交，第二次就放过去了，
+        # 于是 status=OK 而答案里三个关键量都是「未知」。有些项确实量不出来，但那种情况
+        # 该写进 unknowns 说明缺哪一步，而不是在数值键上留一个占位词 —— 所以给它两版去改。
+        if isinstance(_vals, dict) and _vals and self._has_numbers() and self._null_rejects < 2:
+            nulls = [k for k, x in _vals.items() if _is_placeholder(x)]
             if nulls:
                 self._null_rejects += 1
                 problems.append(
@@ -1866,12 +1952,15 @@ class Loop:
         # select 早返回过 box_lo/hi（正方体边长 2.5），可它一个数都没往 values 里搬，
         # 顺手写了个探针字符串就交卷。审计四道检查全放行（不是空、不全 null、有实质、
         # 不全是 note），于是「OK 但缺量」。这里按 claims 为空判：量出过数却一个没交，
-        # 贴 draft board 让它把数整理进去。只拒一次（_null_rejects 计数），防死锁——
+        # 贴 draft board 让它把数整理进去。拒两次，且**用自己的计数器**——
+        # 之前它和「填 null」共用 _null_rejects：任一条先触发就把另一条的额度吃掉，
+        # 于是「全 null」那条拦过之后，这条永远不会再响（反之亦然）。两个独立检查
+        # 共用一个额度，等于只有一条真正生效。
         # 纯识别任务（如 T09）的 values 是语义标签、没有数值，不触发这条（claims 为空
         # 但 _has_numbers 也为空，或者标签算结论不算 claims）。
         if (isinstance(_vals, dict) and _vals and not claims
-                and self._has_numbers() and self._null_rejects < 1):
-            self._null_rejects += 1
+                and self._has_numbers() and self._draft_rejects < 2):
+            self._draft_rejects += 1
             board = self._draft_board(limit=8)
             problems.append(
                 "values 里一个可核对的数值都没写（只有一个字符串/说明）。但本次运行已经量出过数：\n%s\n"
@@ -1888,7 +1977,7 @@ class Loop:
             self.steps.append({"id": "audit", "phase": self.phase, "tool": "answer",
                                "rejected": True, "why": "答案未被接受",
                                "obs": "；".join(problems)})
-            if self.audit_rejects >= 3:
+            if not self._audit_retry_left():
                 self._finish("AUDIT_FAILED")
             else:
                 self.L.append("phase", {"from": self.phase, "to": "VERIFY",
@@ -1903,6 +1992,22 @@ class Loop:
                                           "unknowns": len(ans.get("unknowns") or [])})
 
     # ------------------------------------------------------------ 收尾
+
+    def _audit_retry_left(self):
+        """审计判不合格后，还值不值得再让它改一版。
+
+        判据从「拒了几次」换成「还剩多少预算」，理由来自实测：T03 连拒三次就判死，
+        可每轮被拒的集合都在收敛（6 项 → 4 项 → 2 项），当时只用掉 41/180 轮 ——
+        再给两版它很可能就过了，而按次数判死等于把「正在收敛」误判成「不会改」。
+        反过来，次数本身仍需要一个上限：卡住之后再多的轮次也只会退半步。
+
+        两条都要满足：没到绝对上限，且预算（轮次 + 墙钟）都还有余量。
+        """
+        if self.audit_rejects >= self._audit_reject_max:
+            return False
+        if self.hard_turns - self.turn <= 4:
+            return False
+        return (time.time() - self.t0) < (self.hard_wall - 15.0)
 
     def _in_grace(self):
         """本次运行是否落在了容错区（声明预算 < 实际轮次/时长 ≤ 终止预算）。"""
