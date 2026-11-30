@@ -300,6 +300,7 @@ def _families(bus, walls, items, tol_rel, link_mm, vol_ratio, plate_ratio):
                                "has_void_box": any(m["rel"] == "void" for m in members.values()),
                                "n_members": len(members)},
                      "opening": {k: o[k] for k in ("center", "width", "height", "area",
+                                                   "shape", "rect_fill",
                                                    "sill_z", "grounded", "touches_top",
                                                    "corners", "prism")},
                      "members": sorted(members.values(),

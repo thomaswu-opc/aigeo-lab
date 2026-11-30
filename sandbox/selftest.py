@@ -15,7 +15,8 @@ import os  # noqa: E402
 import tempfile  # noqa: E402
 
 import tools.ops  # noqa: E402,F401  注册工具
-from agent.loop import _resolve_reason, _result_sids, SCOPE_LABELS, Loop  # noqa: E402
+from agent.loop import (_resolve_reason, _result_sids, _topology_text, SCOPE_LABELS,
+                        Loop)  # noqa: E402
 from core.runtime import Bus, Ledger  # noqa: E402
 
 FAILED = 0
@@ -412,6 +413,56 @@ def test_topology():
     check("拓扑层", "拆件后旧编号作废", "C001" in [s.sid for s in bus2.scene], False)
 
 
+def test_topology_push():
+    """推通道：改完几何要主动说出「谁跟不上了」，而不是等模型想起来回头查。
+
+    这一条对应 T06 的真实失败：墙洞改圆了，玻璃还是方片，当轮没有任何反馈。
+    """
+    bus = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l.jsonl")))
+    old = [{"wall": "W1",
+            "opening": {"shape": "rect", "rect_fill": 1.0, "width": 1.4, "height": 1.4},
+            "members": [{"sid": "G1", "rel": "fill"}, {"sid": "F1", "rel": "edge"}]}]
+    new = [{"wall": "W1",
+            "opening": {"shape": "round", "rect_fill": 0.785, "width": 1.58, "height": 1.57},
+            "members": [{"sid": "G1", "rel": "fill"}, {"sid": "F1", "rel": "linked"}]}]
+    d = bus.topology._diff(old, new)
+    kinds = {x["kind"] for x in d}
+    check("推通道", "洞改圆要报形状不一致", "opening_shape" in kinds, True)
+    check("推通道", "关系退化要报", "member_downgraded" in kinds, True)
+    txt = _topology_text(d)
+    check("推通道", "文案点名到具体构件", ("G1" in txt and "F1" in txt), True)
+
+    # 洞没变形状、关系也没变 -> 不该推（推送不能变成每步一句废话）
+    quiet = bus.topology._diff(old, old)
+    check("推通道", "什么都没变就不推", quiet, [])
+
+    # 没查过族就不推：没东西可比，也不该替模型分配注意力
+    bus2 = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l2.jsonl")))
+    check("推通道", "没查过族不推",
+          bus2.topology.after_change(lambda b, w, i, **p: ([], [], [])), None)
+
+    # 查过族、几何变了 -> 自动对比，且只重算一次
+    calls = {"n": 0}
+
+    def compute(b, walls, items, **p):
+        calls["n"] += 1
+        fam = [{"wall": "W1", "opening": {"shape": "rect", "width": 1.4, "height": 1.4},
+                "members": [{"sid": "G1", "rel": "fill"}]}]
+        if calls["n"] > 1:          # 第二次（改完之后）洞口成了圆
+            fam[0]["opening"] = {"shape": "round", "rect_fill": 0.785,
+                                 "width": 1.58, "height": 1.57}
+        return (fam, [], [])
+
+    bus2.topology.families(["W1"], ["W1"], {}, compute)
+    bus2.touch()
+    d2 = bus2.topology.after_change(compute)
+    check("推通道", "改完几何自动对比",
+          (d2 is not None and d2[0]["kind"]), "opening_shape")
+    check("推通道", "after_change 只重算一次", calls["n"], 2)
+    check("推通道", "几何没动就不重复推",
+          bus2.topology.after_change(compute), None)
+
+
 if __name__ == "__main__":
     test_resolve()
     test_result_sids()
@@ -429,5 +480,6 @@ if __name__ == "__main__":
     test_arg_coerce()
     test_sweep_rotate_relative()
     test_topology()
+    test_topology_push()
     print("\n%s" % ("全部通过" if FAILED == 0 else "%d 项失败" % FAILED))
     sys.exit(1 if FAILED else 0)

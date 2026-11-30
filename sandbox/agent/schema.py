@@ -76,8 +76,10 @@ _KEEP = ("sid", "d0", "d1", "d2", "min_thickness", "z_min", "axis_aligned",
          # 夹角（angle）：acute_deg 是平面之间的较小夹角，dot 与两根法向一起给，
          # 少一个模型就会自己取补角，把 65° 报成 115°。
          "acute_deg", "dot", "n_a", "n_b", "share_a", "share_b",
-         # 洞口（openings）：缺料的矩形、下沿标高、是否通底 —— 门洞与窗洞就是靠这三个量分开的
-         "openings", "touches_top", "resolution",
+         # 洞口（openings）：缺料的矩形、下沿标高、是否通底 —— 门洞与窗洞就是靠这三个量分开的。
+         # shape / rect_fill 是「这个洞是不是矩形」的唯一判据：外接矩形的宽高对圆洞和方洞
+         # 完全一样（1.4×1.4 的方洞与 Ø1.58 的圆洞外接是同量级），只有这个比值能分开它们。
+         "openings", "touches_top", "resolution", "shape", "rect_fill",
          "residual", "rms", "max",
          # 配准解的平面分量。少了 translate_plane，调用方只能拿到含轴向分量的
          # 三维平移，一不小心就把「插脚中心搬到槽底」当成水平移动量用掉。

@@ -35,8 +35,12 @@ class Topology:
         self._gen = getattr(bus, "gen", 0)
         self._open = {}     # (sid, min_area) -> openings 结果
         self._fam = {}      # (walls, params) -> (families, loose, skipped)
+        # 最后一次查询的视角（walls/params/fams/gen）。跨代保留 —— 它正是「改之前长什么样」，
+        # 编辑后要拿它跟新结果对比，才知道谁掉队了。
+        self._last = None
         self.stats = {"openings_hit": 0, "openings_miss": 0,
-                      "families_hit": 0, "families_miss": 0, "purges": 0}
+                      "families_hit": 0, "families_miss": 0, "purges": 0,
+                      "after_change": 0, "after_change_ms": 0.0}
 
     # ------------------------------------------------------------ 代际
 
@@ -90,11 +94,99 @@ class Topology:
         if hit is not None:
             self.stats["families_hit"] += 1
             fams, loose_all, skipped = hit
+            self._remember(walls, items, params, fams)
             return fams, loose_all, skipped, True
         self.stats["families_miss"] += 1
         fams, loose_all, skipped = compute(self.bus, walls, items, **params)
         self._fam[key] = (fams, loose_all, skipped)
+        self._remember(walls, items, params, fams)
         return fams, loose_all, skipped, False
+
+    def _remember(self, walls, items, params, fams):
+        self._last = {"walls": list(walls), "items": list(items),
+                      "params": dict(params), "fams": fams, "gen": self._gen}
+
+    # ------------------------------------------------------------ 改完之后
+
+    def after_change(self, compute):
+        """几何刚被改过：用**上一次看过的视角**重算族，找出「谁跟不上了」。
+
+        为什么用上一次的视角：模型看的拓扑就是那个视角，它据此做的判断也是基于那份。
+        换一个视角再比，差异里会混进「视角变了」的噪声。
+
+        返回 [] / None 表示没什么要说的（没查过族，或者改完族没变）。这是**推送**，
+        不是门控 —— 它不拦任何动作，只把「你刚改的东西让哪几件对不上了」摆到眼前。
+        """
+        import time
+        last = self._last
+        if not last:
+            return None
+        if last["gen"] == getattr(self.bus, "gen", 0):
+            return None          # 几何没变，没有可比的东西
+        t0 = time.perf_counter()
+        old_fams = last["fams"]
+        new_fams, _loose, _sk, _c = self.families(
+            last["walls"], last["items"], last["params"], compute)
+        self.stats["after_change"] += 1
+        self.stats["after_change_ms"] = round(
+            self.stats["after_change_ms"] + (time.perf_counter() - t0) * 1000, 1)
+        return self._diff(old_fams, new_fams) or None
+
+    def _diff(self, old_fams, new_fams):
+        """只报「改完之后对不上」的，不报「本来就不完美」的。
+
+        族按 (wall, 同墙内序号) 配对：同一面墙的洞口按面积降序排，序号在改前改后
+        通常稳定；洞口数量变了才可能错位，那种情况下宁可少报也不乱报。
+        """
+        rank = {"fill": 3, "edge": 2, "linked": 1, "void": 0}
+        out = []
+        old_by_wall, new_by_wall = {}, {}
+        for f in old_fams:
+            old_by_wall.setdefault(f["wall"], []).append(f)
+        for f in new_fams:
+            new_by_wall.setdefault(f["wall"], []).append(f)
+
+        for wall, ofs in old_by_wall.items():
+            nfs = new_by_wall.get(wall) or []
+            for i, of in enumerate(ofs):
+                if i >= len(nfs):
+                    continue
+                nf = nfs[i]
+                oo = of.get("opening") or {}
+                no = nf.get("opening") or {}
+                om = {m["sid"]: m for m in (of.get("members") or [])}
+                nm = {m["sid"]: m for m in (nf.get("members") or [])}
+
+                # 1) 洞口换了形状（方 -> 圆）：族里还按矩形建的件要不要跟着改。
+                #    这是 T06 那一族的根因 —— 墙改圆了，玻璃还是方片，而没有任何东西
+                #    在那一轮告诉模型「你漏了一件」。
+                if (oo.get("shape") != no.get("shape")
+                        and no.get("shape") not in (None, "rect")):
+                    fills = sorted(s for s, m in nm.items()
+                                   if m.get("rel") in ("fill", "edge"))
+                    if fills:
+                        out.append({"kind": "opening_shape", "wall": wall,
+                                    "was": oo.get("shape"), "now": no.get("shape"),
+                                    "rect_fill": no.get("rect_fill"),
+                                    "width": no.get("width"), "height": no.get("height"),
+                                    "sids": fills})
+
+                # 2) 原先贴着洞口的件，改完不再贴着（从成员里消失）
+                lost = sorted(s for s, m in om.items()
+                              if m.get("rel") in ("fill", "edge") and s not in nm)
+                if lost:
+                    out.append({"kind": "member_lost", "wall": wall, "sids": lost})
+
+                # 3) 关系退化：fill -> edge/linked（还在，但不再填满洞口）
+                down = sorted(s for s, m in om.items()
+                              if m.get("rel") in ("fill", "edge") and s in nm
+                              and nm[s].get("rel") != "void"
+                              and rank.get(nm[s].get("rel"), 0) < rank.get(m["rel"], 0))
+                if down:
+                    out.append({"kind": "member_downgraded", "wall": wall, "sids": down,
+                                "detail": {s: {"was": om[s].get("rel"),
+                                               "now": nm[s].get("rel")} for s in down}})
+        return out
 
     # ------------------------------------------------------------ 观测
 
