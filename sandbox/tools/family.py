@@ -332,31 +332,25 @@ def _families(bus, walls, items, tol_rel, link_mm, vol_ratio, plate_ratio):
       unit="m / m2")
 def t_assembly(bus, walls, items=None, tol_rel=0.02, link_mm=15.0, vol_ratio=1.0,
                plate_ratio=2.0):
-    """带记忆：同一组墙 + 同一组参数算过一次就复用。
+    """拓扑层的一层薄封装：同一组墙、同一组参数、且几何没动过，就直接复用上次的族。
 
     `items` 只影响 loose 清单，不影响族（族由洞口和接触决定）。实测模型会拿不同的
     items 子集反复调同一个族查询（一次运行 10 次），每次重算一遍接触图纯属浪费。
+
+    缓存归 `bus.topology` 管（core/topology.py）：它按 bus.gen **整代作废**，
+    所以「几何改了但缓存没清」这件事在结构上不可能发生 —— 不再靠这里手写键自证。
     """
     walls = _as_sids(walls)
     items = ([S.sid for S in bus.scene] if items is None else _as_sids(items))
-    memo = getattr(bus, "_famemo", None)
-    if memo is None:
-        memo = bus._famemo = {}
-    key = (tuple(sorted(walls)), round(float(tol_rel), 6), round(float(link_mm), 6),
-           round(float(vol_ratio), 6), round(float(plate_ratio), 6),
-           getattr(bus, "gen", 0))
-    hit = memo.get(key)
-    if hit is not None:
-        fams, loose_all, skipped = hit
-        keep = set(items)
-        loose = [x for x in loose_all if x in keep]
-        return {"families": fams, "loose": loose, "n": len(fams), "skipped": skipped,
-                "memo": "同样的墙与参数已经算过，直接复用（items 只影响 loose 清单）",
-                "params": {"tol_rel": tol_rel, "link_mm": link_mm,
-                           "vol_ratio": vol_ratio, "plate_ratio": plate_ratio}}
-    fams, loose, skipped = _families(bus, walls, list(items), float(tol_rel),
-                                     float(link_mm), float(vol_ratio), float(plate_ratio))
-    memo[key] = (fams, loose, skipped)
-    return {"families": fams, "loose": loose, "n": len(fams), "skipped": skipped,
-            "params": {"tol_rel": tol_rel, "link_mm": link_mm,
-                       "vol_ratio": vol_ratio, "plate_ratio": plate_ratio}}
+    params = {"tol_rel": float(tol_rel), "link_mm": float(link_mm),
+              "vol_ratio": float(vol_ratio), "plate_ratio": float(plate_ratio)}
+    fams, loose_all, skipped, cached = bus.topology.families(
+        walls, items, params, _families)
+    keep = set(items)
+    loose = [x for x in loose_all if x in keep]
+    out = {"families": fams, "loose": loose, "n": len(fams), "skipped": skipped,
+           "params": {"tol_rel": tol_rel, "link_mm": link_mm,
+                      "vol_ratio": vol_ratio, "plate_ratio": plate_ratio}}
+    if cached:
+        out["memo"] = "同样的墙与参数已经算过，直接复用（items 只影响 loose 清单）"
+    return out

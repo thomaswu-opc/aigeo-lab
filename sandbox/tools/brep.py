@@ -265,6 +265,16 @@ def _components(mask):
               "grounded, touches_top, rect, corners, prism}], n, resolution}",
       unit="m / m²")
 def t_openings(bus, sid, min_area=1e-3):
+    """同一代之内重复问同一面墙，直接给上次那份。
+
+    洞口只依赖这面墙自己的顶点，与场景里其他实体无关；代际（bus.gen）一变就整份作废。
+    实测模型会反复查同一面墙（一次运行里 assembly 被调 10 次，每次都把每面墙的洞口
+    重算一遍），纯属浪费 —— 而结果必然一字不差，因为它压根没改几何。
+    """
+    return bus.topology.openings(sid, _openings_compute, min_area)
+
+
+def _openings_compute(bus, sid, min_area=1e-3):
     from tools.shape import _solid_of
     S = _solid_of(bus, sid)
     lo, hi = S.bbox()
