@@ -380,6 +380,35 @@ def _arg_sids(args):
     return out
 
 
+def _topology_text(diff, limit=2):
+    """把拓扑差异写成一句话。只陈述事实与它的后果，不写成「你必须……」的规则。
+
+    这跟 12 个硬拒的区别：硬拒是「你做了不该做的事」，这里是「你刚做的改动让
+    这几件对不上了」。前者要模型记住规则，后者它看一眼就知道了。
+    """
+    parts = []
+    for d in diff[:limit]:
+        k, wall, sids = d.get("kind"), d.get("wall"), d.get("sids") or []
+        who = "、".join(sids)
+        if k == "opening_shape":
+            parts.append("你刚改的 %s 洞口现在是 %s（rect_fill=%.3f，外接 %.3f×%.3f），"
+                         "族里 %s 仍是按矩形洞建的 —— 要它们同形状就得一并改。"
+                         % (wall, d.get("now"), d.get("rect_fill") or 0.0,
+                            d.get("width") or 0.0, d.get("height") or 0.0, who))
+        elif k == "member_lost":
+            parts.append("改完之后 %s 不再贴着 %s 的洞口（原来是 fill/edge 成员）——"
+                         "确认这是你要的结果，还是漏了一件。" % (who, wall))
+        elif k == "member_downgraded":
+            det = d.get("detail") or {}
+            why = "、".join("%s:%s→%s" % (s, v.get("was"), v.get("now"))
+                            for s, v in det.items())
+            parts.append("改完之后 %s 与 %s 洞口的关系退化了（%s）——"
+                         "它们还在，但不再填满洞口。" % (who, wall, why))
+    if len(diff) > limit:
+        parts.append("另有 %d 处同类变化。" % (len(diff) - limit))
+    return "".join(parts)
+
+
 def _resolve_reason(f, name, want, n, cur_sids, phase):
     """这一步能否消解失败 f。返回 same_tool / superset / recover_move_on / None。
 
@@ -1182,6 +1211,7 @@ class Loop:
             self._finish("STALLED")
             return
 
+        gen0 = self.bus.gen
         try:
             out = self.bus.call(name, args, sid)
         except Exception as e:
@@ -1213,6 +1243,16 @@ class Loop:
         self._sig_obs[sig] = (obs, stats)
         self._sig_out[sig] = out
         self._sig_first.setdefault(sig, sid)
+
+        # 几何被改过 -> 拓扑可能对不上了，主动推一句。
+        # 这是「信息」不是「规则」：不拦任何动作，只把「谁掉队了」摆到眼前。
+        # 没有这一条，T06 那种「墙改圆了、玻璃还是方片」在那一轮没有任何反馈 ——
+        # 模型得自己想起来「我刚才是不是该回头查一次族」，而它通常想不起来。
+        if self.bus.gen != gen0:
+            note = self._topology_note()
+            if note and isinstance(obs, str) and obs.rstrip().endswith("}"):
+                obs = (obs.rstrip()[:-1]
+                       + ',"_topology":%s}' % json.dumps(note, ensure_ascii=False))
 
         # 「换措辞问同一个东西」：参数不同、返回一字不差。这类步骤在账本里占
         # 全部只读步的 7%，而现有签名检测一条都抓不到（签名按参数算）。
@@ -1613,6 +1653,23 @@ class Loop:
 
     # ------------------------------------------------------------ 阶段推进
 
+    def _topology_note(self):
+        """几何刚被改过：用族的前后差异写一句「谁跟不上了」。
+
+        只在模型**之前查过族**时才有内容（拓扑层记着上一次看过的视角）。没查过就不推 ——
+        推了等于替它判断「哪里该看」，而那是它自己的活；编排层只负责把已经发生的事实
+        摆到眼前，不负责替它分配注意力。
+        """
+        try:
+            from tools.family import _families          # 惰性：避免 import 期循环
+            diff = self.bus.topology.after_change(_families)
+        except Exception:
+            # 推送失败绝不能让一次编辑作废：这里吞掉异常，只当「没什么要说的」。
+            return None
+        if not diff:
+            return None
+        return _topology_text(diff)
+
     def _note_fresh_numbers(self, sid, out):
         """记下这一步带回了几「个从未出现过的数」。
 
@@ -1650,8 +1707,9 @@ class Loop:
         if not isinstance(out, dict):
             return
         KEEP = {
-            # 洞口：谁落地=门、谁有窗台=窗
-            "openings": ("grounded", "sill_z", "width", "height", "area"),
+            # 洞口：谁落地=门、谁有窗台=窗；shape/rect_fill 决定「这个洞是不是矩形」
+            "openings": ("grounded", "sill_z", "width", "height", "area",
+                         "shape", "rect_fill"),
             # 族：哪面墙、什么性质
             "assembly": ("wall", "facts", "opening", "label_scope"),
             # 距离/夹角/间隙：核心测量值

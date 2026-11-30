@@ -227,7 +227,12 @@ def _cells_covered(us, vs, tris_uv):
 
 
 def _components(mask):
-    """四邻接连通块。返回每块的 (i0,i1,j0,j1) 闭区间。"""
+    """四邻接连通块。返回每块的 (i0,i1,j0,j1,cells) —— cells 是块内的格子坐标。
+
+    为什么要带出 cells：矩形洞口的外接矩形就是它自己（rect_fill=1），圆洞口的外接
+    矩形里有一圈是实心的（rect_fill≈π/4）。只给 bbox 的话，「这个洞是圆的还是方的」
+    就无从判断 —— 而 T06 恰恰是「洞改圆了、玻璃还是方的」这一类失败。
+    """
     nu, nv = mask.shape
     seen = np.zeros_like(mask, bool)
     out = []
@@ -248,7 +253,7 @@ def _components(mask):
                         stack.append((x, y))
             ii = [c[0] for c in cells]
             jj = [c[1] for c in cells]
-            out.append((min(ii), max(ii), min(jj), max(jj)))
+            out.append((min(ii), max(ii), min(jj), max(jj), cells))
     return out
 
 
@@ -261,8 +266,10 @@ def _components(mask):
       pre="构件是板状（最短边明显小于另两边），且至少有一个平面主导面",
       degrade="曲面构件（壳、圆柱面）没有定义良好的面内缺料，会直接报错；"
               "构件被拆成多块实体时，先 merge 再查",
-      returns="{sid, thickness, axes, wall, openings:[{center, width, height, area, sill_z, "
-              "grounded, touches_top, rect, corners, prism}], n, resolution}",
+      returns="{sid, thickness, axes, wall, openings:[{center, width, height, area, rect_fill, "
+              "shape, sill_z, grounded, touches_top, rect, corners, prism}], n, resolution}"
+              "；area 是外接矩形面积，rect_fill 是实际缺料/外接矩形（1=矩形、0.785=圆），"
+              "shape 是 rect|round|notched 三分类",
       unit="m / m²")
 def t_openings(bus, sid, min_area=1e-3):
     """同一代之内重复问同一面墙，直接给上次那份。
@@ -300,12 +307,28 @@ def _openings_compute(bus, sid, min_area=1e-3):
     cov = _cells_covered(us, vs, tris_uv)
 
     outs = []
-    for i0, i1, j0, j1 in _components(~cov):
+    du, dv = np.diff(us), np.diff(vs)
+    grid = np.outer(du, dv)          # 每格真实面积（坐标线不等距，不能拿格子数代替）
+    for i0, i1, j0, j1, cells in _components(~cov):
         u0, u1 = float(us[i0]), float(us[i1 + 1])
         v0, v1 = float(vs[j0]), float(vs[j1 + 1])
         w, h = u1 - u0, v1 - v0
         if w * h < min_area:
             continue
+        # 实际缺料面积 / 外接矩形面积。这是「洞口是什么形状」唯一能被量出来的判据：
+        # 外接矩形的宽高对圆洞和方洞完全一样，只有这个比值能分开它们。
+        #   1.00 → 矩形；0.785（π/4）→ 圆；更小 → L 形 / 带缺口。
+        # 圆洞之所以重要：T06 的失败就是「洞改圆了，玻璃还是方片」，而验收要看的是
+        # 两者同形状，不是洞的宽高对不对。
+        fill_area = float(sum(grid[i, j] for i, j in cells))
+        bbox_area = w * h
+        rect_fill = fill_area / bbox_area if bbox_area > 0 else 1.0
+        if rect_fill >= 0.97:
+            shape = "rect"
+        elif 0.72 <= rect_fill <= 0.85:
+            shape = "round"
+        else:
+            shape = "notched"
         c = np.zeros(3)
         c[u], c[v] = (u0 + u1) / 2.0, (v0 + v1) / 2.0
         c[k] = float((lo[k] + hi[k]) / 2.0)        # 厚度方向取中面
@@ -326,6 +349,10 @@ def _openings_compute(bus, sid, min_area=1e-3):
             "width": round(w, 6),
             "height": round(h, 6),
             "area": round(w * h, 6),
+            # area 是**外接矩形**面积（圆洞也按宽高算）。实际缺料面积 = area * rect_fill，
+            # shape 是由 rect_fill 推的粗分类（rect / round / notched），只描述几何，不涉语义。
+            "rect_fill": round(rect_fill, 4),
+            "shape": shape,
             "sill_z": round(v0 if v == 2 else float(lo[2]), 6),
             "grounded": bool(abs(v0 - float(lo[v])) <= 1e-6),   # 贴着构件底边
             "touches_top": bool(abs(v1 - float(hi[v])) <= 1e-6),
