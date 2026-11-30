@@ -444,6 +444,63 @@ def t_rotate_axis(bus, sids, pivot, axis, angle_deg):
             "axis": _f(k), "angle_deg": float(angle_deg)}
 
 
+def _hole_hint(bus, S, ax, a0, b0, a1, b1):
+    """这个实体在该轴上有没有洞？这次拉伸会把洞拉成多宽？保宽的 anchors 是什么？
+
+    为什么需要：`stretch_axis` 是**顶点级重映射**，洞口顶点和其他顶点走同一条映射。
+    所以「把后墙从 4.4–9.6 拉到 4.4–10.8」会把 1.4 宽的窗洞一起拉成 1.72 ——
+    而 T06 要求「窗洞尺寸不变」。实测两次失败都是这个原因，模型并不知道洞被拉了。
+
+    这里只给信息和一份可直接用的锚点，**不改任何几何行为**：
+    「保洞宽」的锚点由几何推出来（洞口两端各一个锚点，洞中心随墙的映射移动），
+    用不用、要不要再挪位置，仍然由调用方决定。
+    """
+    from core.runtime import TOOLS
+    try:
+        r = TOOLS["openings"]["fn"](bus, S.sid)
+    except Exception:
+        return None                      # 非板状 / 曲面：没有洞口可言
+    if not r.get("openings"):
+        return None
+    axname = "xyz"[ax]
+    spans = []
+    for o in r["openings"]:
+        rr = o.get("rect") or {}
+        if r["axes"]["u"] == axname:
+            spans.append(tuple(rr["u_range"]))
+        elif r["axes"]["v"] == axname:
+            spans.append(tuple(rr["v_range"]))
+    if not spans or abs(a1 - a0) < 1e-12:
+        return None
+    scale = (b1 - b0) / (a1 - a0)
+    if abs(scale - 1.0) < 1e-9:
+        return None                      # 这个轴上没拉伸，洞不会变
+    pts = [(a0, b0)]
+    for h0, h1 in sorted(spans):
+        c, w = (h0 + h1) / 2.0, (h1 - h0)
+        c2 = b0 + (c - a0) * scale
+        pts.append((h0, c2 - w / 2.0))
+        pts.append((h1, c2 + w / 2.0))
+    pts.append((a1, b1))
+    out = []
+    for f, t in pts:
+        if out and f - out[-1][0] <= 1e-9:      # from 必须严格递增，端点上重合的丢掉
+            continue
+        out.append((-0.0 + f, -0.0 + t))
+    return {"sid": S.sid,
+            "holes": [{"span_before": [round(x, 4) for x in (h0, h1)],
+                       "width_before": round(h1 - h0, 4),
+                       "width_after": round((h1 - h0) * scale, 4)}
+                      for h0, h1 in sorted(spans)],
+            "scale": round(scale, 6),
+            "suggest_anchors": [[round(f, 6), round(t, 6)] for f, t in out],
+            "note": ("%s 在该轴上有 %d 个洞口，这个写法会把洞宽按 %.3f 倍拉伸"
+                     "（%s）。洞宽要不变、洞中心随墙走，改用 suggest_anchors。"
+                     % (S.sid, len(spans), scale,
+                        "、".join("%.3f→%.3f" % (h1 - h0, (h1 - h0) * scale)
+                                 for h0, h1 in sorted(spans))))}
+
+
 @tool("stretch_axis",
       "沿某一坐标轴做分段线性重映射。两种用法择一："
       "① 给 anchors（若干 [旧坐标, 新坐标] 锚点对，锚点之间线性插值、两端按最外段斜率外推），"
@@ -465,7 +522,11 @@ def t_rotate_axis(bus, sids, pivot, axis, angle_deg):
       degrade="anchors 与 anchor_side 都缺时直接报错；anchors 少于 2 对直接报错，不做默认值猜测；"
               "anchors 段外按端点斜率外推，会拉伸到无穷远，故跨过整个实体的锚点应显式给出。"
               "anchor_side 用法无外推风险（锚定端固定、自由端精确 +delta）",
-      returns="{stretched:[{sid,n_vert,max_shift,bbox_before,bbox_after}], anchors:[按实体或统一], axis, mode}",
+      returns="{stretched:[{sid,n_vert,max_shift,bbox_before,bbox_after,hole_hint?}], "
+              "anchors:[按实体或统一], axis, mode}"
+              "；实体在该轴上有洞口且会被拉伸时，多一个 hole_hint："
+              "{holes:[{span_before,width_before,width_after}], scale, suggest_anchors, note}，"
+              "suggest_anchors 是「洞宽不变、洞中心随墙走」的锚点，直接拿去重调即可",
       unit="m")
 def t_stretch_axis(bus, sids, axis, anchors=None, anchor_side=None, delta=None):
     ax = int(axis)
@@ -516,10 +577,18 @@ def t_stretch_axis(bus, sids, axis, anchors=None, anchor_side=None, delta=None):
         P2 = S.P.copy()
         P2[:, ax] = y
         shift = float(np.abs(y - x).max()) if len(x) else 0.0
+        # 洞口的拉伸提示必须在 _replace 之前算：那之后洞里已经是新几何，
+        # 「原来多宽、现在多宽」就比不出来了。
+        stretched = any(abs(a - b) > 1e-12 for a, b in zip(fr, to))
+        hint = (_hole_hint(bus, S, ax, float(fr[0]), float(to[0]),
+                           float(fr[-1]), float(to[-1])) if stretched else None)
         S = _replace(bus, S, P2, S.F, "stretch")
         lo1, hi1 = S.bbox()
-        rows.append({"sid": S.sid, "n_vert": int(len(S.P)), "max_shift": round(shift, 9),
-                     "bbox_before": _f([lo0, hi0]), "bbox_after": _f([lo1, hi1])})
+        row = {"sid": S.sid, "n_vert": int(len(S.P)), "max_shift": round(shift, 9),
+               "bbox_before": _f([lo0, hi0]), "bbox_after": _f([lo1, hi1])}
+        if hint:
+            row["hole_hint"] = hint
+        rows.append(row)
     return {"stretched": rows, "n": len(rows), "axis": "xyz"[ax], "mode": mode,
             "anchors": [[round(a, 9), round(b, 9)] for a, b in pts],
             "rule": ("anchor_side=%s delta=%.4f：按每个实体自身包围盒锚定%s端，自由端 %+.4f"
