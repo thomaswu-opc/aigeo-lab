@@ -462,6 +462,36 @@ def test_topology_push():
     check("推通道", "几何没动就不重复推",
           bus2.topology.after_change(compute), None)
 
+    # 多视角：模型会先查后墙的窗族、再查左墙的门族，然后回头去改窗。
+    # 如果只记「最后一次视角」（门），改窗时重算门族当然没差异，推送整条落空 ——
+    # 实测 T06 第 2 次运行就是这样漏掉的。所以视角要按「改动落在谁身上」来挑。
+    n3 = {"n": 0}
+    state = {"w1": "rect"}
+
+    def cf(b, walls, items, **p):
+        n3["n"] += 1
+        w = walls[0]
+        shape = state["w1"] if w == "W1" else "rect"
+        return ([{"wall": w,
+                  "opening": {"shape": shape, "rect_fill": 0.785 if shape == "round" else 1.0,
+                              "width": 1.4, "height": 1.4},
+                  "members": [{"sid": "M_" + w, "rel": "fill"}]}], [], [])
+
+    bus3 = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l3.jsonl")))
+    bus3.topology.families(["W1"], [], {}, cf)      # 视角一
+    bus3.topology.families(["W2"], [], {}, cf)      # 视角二（最后查的）
+    state["w1"] = "round"
+    bus3.touch()
+    d3 = bus3.topology.after_change(cf, {"M_W1"})
+    check("推通道", "改的是一号视角就推一号",
+          (n3["n"], d3[0]["kind"] if d3 else None), (3, "opening_shape"))
+
+    # 改的实体两个视角都不涉及 -> 不重算、不推（不能变成每次编辑都全量重算）
+    bus3.touch()
+    n_before = n3["n"]
+    check("推通道", "改动不涉及查过的视角就不推",
+          (bus3.topology.after_change(cf, {"OTHER"}), n3["n"]), (None, n_before))
+
 
 if __name__ == "__main__":
     test_resolve()

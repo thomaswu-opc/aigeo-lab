@@ -35,12 +35,15 @@ class Topology:
         self._gen = getattr(bus, "gen", 0)
         self._open = {}     # (sid, min_area) -> openings 结果
         self._fam = {}      # (walls, params) -> (families, loose, skipped)
-        # 最后一次查询的视角（walls/params/fams/gen）。跨代保留 —— 它正是「改之前长什么样」，
-        # 编辑后要拿它跟新结果对比，才知道谁掉队了。
-        self._last = None
+        # 历史视角（跨代保留）：key -> {walls, items, params, fams, gen}。
+        # 为什么要多个而不是「最后一次」：实测 T06 第 2 次运行，模型先查了后墙 C006 的族、
+        # 又查了左墙 C005 的门族，然后去改 C006 —— 而「最后一次」是 C005，重算它当然没差异，
+        # 推送整条落空。视角必须按「改动落在谁身上」来挑，不能按「谁最后被问」。
+        self._views = {}
         self.stats = {"openings_hit": 0, "openings_miss": 0,
                       "families_hit": 0, "families_miss": 0, "purges": 0,
-                      "after_change": 0, "after_change_ms": 0.0}
+                      "after_change": 0, "after_change_ms": 0.0,
+                      "views_recomputed": 0}
 
     # ------------------------------------------------------------ 代际
 
@@ -94,43 +97,76 @@ class Topology:
         if hit is not None:
             self.stats["families_hit"] += 1
             fams, loose_all, skipped = hit
-            self._remember(walls, items, params, fams)
+            self._remember(key, walls, items, params, fams)
             return fams, loose_all, skipped, True
         self.stats["families_miss"] += 1
         fams, loose_all, skipped = compute(self.bus, walls, items, **params)
         self._fam[key] = (fams, loose_all, skipped)
-        self._remember(walls, items, params, fams)
+        self._remember(key, walls, items, params, fams)
         return fams, loose_all, skipped, False
 
-    def _remember(self, walls, items, params, fams):
-        self._last = {"walls": list(walls), "items": list(items),
-                      "params": dict(params), "fams": fams, "gen": self._gen}
+    def _remember(self, key, walls, items, params, fams):
+        """记下这次查询的视角（含当时的族与代际），供改完之后对比。
+
+        只留最近 8 个：模型会拿不同 items / walls 反复问，无限留着没意义。
+        同一个 key 再问时先摘掉再插回，保证淘汰的是「最久没问过」的那个。
+        """
+        self._views.pop(key, None)
+        self._views[key] = {"walls": list(walls), "items": list(items),
+                            "params": dict(params), "fams": fams, "gen": self._gen}
+        while len(self._views) > 8:
+            self._views.pop(next(iter(self._views)))
 
     # ------------------------------------------------------------ 改完之后
 
-    def after_change(self, compute):
-        """几何刚被改过：用**上一次看过的视角**重算族，找出「谁跟不上了」。
+    def after_change(self, compute, changed=None):
+        """几何刚被改过：挑出「改动落在谁身上」的那些视角，重算并对比。
 
-        为什么用上一次的视角：模型看的拓扑就是那个视角，它据此做的判断也是基于那份。
-        换一个视角再比，差异里会混进「视角变了」的噪声。
+        `changed` 是本次被改的 sid 集合（编排层从已解析的参数里取）。挑视角的规则是
+        **改动有没有碰它**：改了 C006，就重算「洞口在 C006」「成员里有 C006」的视角；
+        改的是 C005 就不去重算 C006 的族 —— 那既浪费，也会让推送变噪。
 
-        返回 [] / None 表示没什么要说的（没查过族，或者改完族没变）。这是**推送**，
-        不是门控 —— 它不拦任何动作，只把「你刚改的东西让哪几件对不上了」摆到眼前。
+        `changed=None`（取不到 sid）时退化成「所有过期视角都重算」：宁可多算，
+        也不能因为取不到参数就把提醒整个丢掉。
+
+        返回 [] / None 表示没什么要说的。这是**推送**，不是门控 —— 不拦任何动作。
         """
         import time
-        last = self._last
-        if not last:
+        if not self._views:
             return None
-        if last["gen"] == getattr(self.bus, "gen", 0):
-            return None          # 几何没变，没有可比的东西
+        cur = getattr(self.bus, "gen", 0)
+        pending = [(k, v) for k, v in list(self._views.items())
+                   if v["gen"] != cur and self._touches(v, changed)]
+        if not pending:
+            return None
         t0 = time.perf_counter()
-        old_fams = last["fams"]
-        new_fams, _loose, _sk, _c = self.families(
-            last["walls"], last["items"], last["params"], compute)
+        out = []
+        for _k, v in pending:
+            old_fams = v["fams"]
+            # 重算走 families()，它会 _remember 把该视角更新到当代，
+            # 所以同一个视角不会被反复重算；旧族在重算前已经取出来了。
+            new_fams, _loose, _sk, _c = self.families(
+                v["walls"], v["items"], v["params"], compute)
+            self.stats["views_recomputed"] += 1
+            out.extend(self._diff(old_fams, new_fams))
         self.stats["after_change"] += 1
         self.stats["after_change_ms"] = round(
             self.stats["after_change_ms"] + (time.perf_counter() - t0) * 1000, 1)
-        return self._diff(old_fams, new_fams) or None
+        return out or None
+
+    @staticmethod
+    def _touches(view, changed):
+        """这次改动有没有碰到这个视角（它的墙，或它族里的成员）。"""
+        if not changed:
+            return True
+        ch = set(changed)
+        if ch & set(view["walls"]):
+            return True
+        for f in view["fams"]:
+            for m in (f.get("members") or []):
+                if m.get("sid") in ch:
+                    return True
+        return False
 
     def _diff(self, old_fams, new_fams):
         """只报「改完之后对不上」的，不报「本来就不完美」的。
