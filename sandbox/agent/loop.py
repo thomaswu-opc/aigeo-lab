@@ -474,6 +474,7 @@ class Loop:
         self.gate_rejects = 0
         self.audit_rejects = 0
         self.edits = []                          # 成功的编辑步骤（translate/stretch/cut）
+        self._emitted_artifacts = {}
         self.emitted = set()                     # emit 写出的文件（绝对路径）
         self.reloaded = set()                    # 读回并确认是 emit 产物的文件
         # EDIT_PLAN 的 checklist：plan_edit 时写入，EDIT 逐项打勾。
@@ -1522,6 +1523,7 @@ class Loop:
                                                      "count": self._edit_sigs[sig]})
         if name == "emit" and isinstance(out, dict) and out.get("path"):
             self.emitted.add(out["path"])
+            self._emitted_artifacts[out["path"]] = (out["order"], out["full_scene"])
             # 先给 emit 自己那一项打勾，再算「还差几项」。
             # emit 不在 EDIT_TOOLS 里，所以不会走上面那套 (tool, sids) 打勾；不打这一步，
             # 「还差 1/3 项：emit(sids=—)」会在落盘成功后立刻出现 —— 实测 T08#1 就是这样：
@@ -2055,44 +2057,43 @@ class Loop:
         return snap
 
     def _enter_diff(self):
-        """进 DIFF 阶段时编排层自动算 emit 前后几何 diff，注入账本。
+        """Compare the edit baseline with the geometry read back from each export."""
+        from tools.world import load
 
-        - emit 前快照：`_edit_before_snap`（进 EDIT 时已抓）
-        - emit 后快照：从**当前场景**（emit 写入的内存态，与落盘内容一致）抓一份。
-          REVALIDATE 阶段已被 DIFF 取代（af668f3）：emit 写盘的就是内存场景，
-          所以内存 after 快照 == 落盘文件几何，无需额外读回再抓。
-        - diff 内容：逐实体对比 bbox 变化，只报告「改了什么」、不判断「对不对」
-
-        纯测量任务（read_only）：无 emit，diff 报告 changed=[]，立即 pass。
-        """
         self._diff_done = True
-        if self.read_only or not getattr(self, "_edit_before_snap", None):
-            self._diff_report = {"changed": [], "note": "纯测量任务或无 emit，无几何变化可对比"}
-            self._diff_done = True
-            self.steps.append({
-                "id": "diff_auto", "phase": "DIFF", "tool": "pass",
-                "why": "编排层自动算：纯测量任务无几何变化",
-                "obs": json.dumps(self._diff_report, ensure_ascii=False),
-            })
-            return
+        changed, errors = [], []
+        if not self.read_only:
+            for path, (order, full_scene) in self._emitted_artifacts.items():
+                try:
+                    solids, _ = load(path)
+                    if len(solids) != len(order):
+                        raise ValueError("Exported entity count differs from emit record")
+                    after = {}
+                    for sid, solid in zip(order, solids):
+                        lo, hi = solid.bbox()
+                        after[sid] = {"bbox_lo": [round(float(x), 6) for x in lo],
+                                      "bbox_hi": [round(float(x), 6) for x in hi]}
+                    before = self._edit_before_snap or {}
+                    if not full_scene:
+                        before = {sid: before[sid] for sid in order if sid in before}
+                    changed.extend(dict(change, artifact=path)
+                                   for change in self._bbox_diff(before, after))
+                except (ValueError, OSError, KeyError, IndexError) as exc:
+                    errors.append({"path": path, "error": str(exc)})
+        self._diff_done = not errors
+        self._diff_report = {"changed": changed, "n_changed": len(changed),
+                             "artifacts": list(self._emitted_artifacts), "errors": errors}
+        if self.read_only:
+            self._diff_report["note"] = "read_only"
+        self.steps.append({"id": "diff_auto", "phase": "DIFF", "tool": "diff_auto",
+                           "why": "Compare the exported geometry with the edit baseline",
+                           "obs": json.dumps(self._diff_report, ensure_ascii=False)})
+        self.L.append("diff_computed", self._diff_report)
 
-        # DIFF 在 REVALIDATE 之后，此时 bus.scene 已是读回 emit 产物的状态，
-        # 直接抓一份 after 快照对比 before（无需重新 load）。
-        after_snap = {}
-        for S in self.bus.scene:
-            try:
-                lo, hi = S.bbox()
-                after_snap[S.sid] = {
-                    "bbox_lo": [round(float(x), 6) for x in lo],
-                    "bbox_hi": [round(float(x), 6) for x in hi],
-                    "n_vert": int(len(S.P)),
-                }
-            except Exception:
-                pass
-
+    @staticmethod
+    def _bbox_diff(before, after_snap):
         # 对比：只看 bbox 是否变化
         changed = []
-        before = self._edit_before_snap
         for sid in sorted(set(list(before.keys()) + list(after_snap.keys()))):
             b = before.get(sid)
             a = after_snap.get(sid)
@@ -2125,13 +2126,7 @@ class Loop:
                     "dim_after": [round(ba_hi[i] - ba_lo[i], 6) for i in range(3)],
                 })
 
-        self._diff_report = {"changed": changed, "n_changed": len(changed)}
-        self.steps.append({
-            "id": "diff_auto", "phase": "DIFF", "tool": "diff_auto",
-            "why": "编排层自动算 emit 前后几何 diff",
-            "obs": json.dumps(self._diff_report, ensure_ascii=False),
-        })
-        self.L.append("diff_computed", {"n_changed": len(changed)})
+        return changed
 
     def _flatten_numbers(self, obj, out):
         # 数值先过 sch.snap_number：观察里 4e-09 已经显示成 0，数池里若还留 4e-09，
@@ -2184,6 +2179,19 @@ class Loop:
     def _audit(self, sid, ans):
         """答案里的每个数字必须能在某个证据步骤的输出里找到。找不到 = 编的。"""
         ev = self._norm_evidence(ans.get("evidence"))
+        if self._diff_report and self._diff_report.get("errors"):
+            self.audit_rejects += 1
+            errors = self._diff_report["errors"]
+            self.L.append("audit_reject", {"step": sid, "problems": errors})
+            self.steps.append({"id": sid, "phase": self.phase, "tool": "answer",
+                               "rejected": True, "obs": json.dumps(errors, ensure_ascii=False)})
+            if self._audit_retry_left():
+                self.L.append("phase", {"from": self.phase, "to": "EDIT",
+                                        "why": "Re-export the artifacts that failed read-back"})
+                self.phase = "EDIT"
+            else:
+                self._finish("AUDIT_FAILED")
+            return
 
         # 写层硬门控：EDIT 已进过（有 emit 前快照）但没 emit 落盘 → 退回 EDIT。
         # 这是 T06 根因的最终兜底：收口窗口会把 MEASURE 直推到 VERIFY，绕过 EDIT；

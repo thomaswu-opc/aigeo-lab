@@ -24,6 +24,7 @@ import numpy as np
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("--skip-t01", action="store_true", help="Skip the separate online T01 workflow")
+parser.add_argument("--only", choices=["02", "03", "04", "05", "06", "07", "08", "09", "10"])
 args = parser.parse_args()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -100,6 +101,16 @@ def check(group, item, got, want, ok, note="", soft=False):
                  "备注": note})
 
 
+def required_artifact(path):
+    task = os.path.basename(os.path.dirname(path))[4:]
+    if args.only and args.only != task:
+        return False
+    if not os.path.isfile(path):
+        check("T" + task, os.path.basename(path), "missing", "required artifact", False)
+        return False
+    return True
+
+
 # ---------------------------------------------------------------- T-07
 CUBE_V0, CUBE_V1 = 2.5 ** 3, 2.5 * 2.5 * 3.0
 BALL_R = 1.0
@@ -108,7 +119,7 @@ BALL_V_KEEP = 4 * math.pi / 3 - math.pi * BALL_CAP_H ** 2 * (3 * BALL_R - BALL_C
 CUT_A = math.pi * (BALL_R ** 2 - BALL_CAP_H ** 2)
 
 p = os.path.join(HERE, "runs", "edit07", "cube_tall.gltf")
-if os.path.exists(p):
+if required_artifact(p):
     sc = load(p)
     r = mh(sc[0].sid)
     check("T07 长方体", "尺寸 (m)", [round(x, 6) for x in r["dims"]], "[2.5, 2.5, 3.0]",
@@ -121,7 +132,7 @@ if os.path.exists(p):
           r["closed"] and r["n_boundary_loops"] == 0 and r["n_duplicate_faces"] == 0)
 
 p = os.path.join(HERE, "runs", "edit07", "ball_cut.gltf")
-if os.path.exists(p):
+if required_artifact(p):
     sc = load(p)
     r = mh(sc[0].sid)
     check("T07 球", "保留高度 (m)", round(r["dims"][2], 6), "1.5",
@@ -179,7 +190,7 @@ def rect_to_seg(rect, p1, p2):
 
 for name, pos in POS.items():
     p = os.path.join(HERE, "runs", "edit05", name)
-    if not os.path.exists(p):
+    if not required_artifact(p):
         continue
     sc = load(p)
     c = TOOLS["clearance"]["fn"](bus, sc[0].sid, DOOR_EDGE[0], DOOR_EDGE[1])
@@ -210,7 +221,7 @@ ROOM = {"room_w6.0_square.gltf": (6.0, "square"),
 for name, (want_w, kind) in ROOM.items():
     want_cx = LEFT_IN + want_w / 2.0          # 左墙内表面不动，洞口居中于新净跨
     p = os.path.join(HERE, "runs", "edit06", name)
-    if not os.path.exists(p):
+    if not required_artifact(p):
         continue
     sc = load(p)
     fid, fr = find_floor(sc)
@@ -654,7 +665,7 @@ SRC_PAD = _pick_src(lambda r, s: 0.5 <= desc(r)[2] <= 0.7 and desc(r)[0] >= 3.0)
 
 for tag in ("state1", "state2"):
     p = os.path.join(HERE, "runs", "edit08", tag + ".gltf")
-    if not os.path.exists(p):
+    if not required_artifact(p):
         continue
     sc = load(p)
     check("T08 " + tag, "副本里的实体数", len(sc), "3（门扇 + 把手 + 椅子）", len(sc) == 3,
@@ -761,7 +772,7 @@ for tag in ("state1", "state2"):
 
 # ---------------------------------------------------------------- T-10
 p = os.path.join(HERE, "runs", "edit10", "docked.gltf")
-if os.path.exists(p) and SRC_ROCKET and SRC_PAD:
+if required_artifact(p) and SRC_ROCKET and SRC_PAD:
     sc = load(p)
     check("T10 落位件", "实体数", len(sc), "2（火箭 + 发射台）", len(sc) == 2)
     rk = next((s for s in sc if desc(mh(s.sid))[0] >= 4.0 and desc(mh(s.sid))[1] <= 2.5), None)
@@ -863,11 +874,15 @@ if os.path.exists(p) and SRC_ROCKET and SRC_PAD:
 def answer_of(tag):
     import json
     p = os.path.join(HERE, "runs", tag, "result.json")
-    if not os.path.exists(p):
+    if not required_artifact(p):
         return None
     with open(p, encoding="utf-8") as f:
         d = json.load(f)
-    return (d.get("answer") or {}).get("values") or None
+    values = (d.get("answer") or {}).get("values")
+    if d.get("status") != "OK" or not values:
+        check("T" + tag[4:], "result.json", d.get("status"), "OK with answer values", False)
+        return None
+    return values
 
 
 def mesh_volume(P, F):
@@ -1380,7 +1395,7 @@ def t01_checks():
 
 
 # ---------------------------------------------------------------- T-01
-if not args.skip_t01:
+if not args.skip_t01 and not args.only:
     try:
         t01_checks()
     except FileNotFoundError as e:
