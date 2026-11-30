@@ -40,10 +40,14 @@ class Topology:
         # 又查了左墙 C005 的门族，然后去改 C006 —— 而「最后一次」是 C005，重算它当然没差异，
         # 推送整条落空。视角必须按「改动落在谁身上」来挑，不能按「谁最后被问」。
         self._views = {}
+        # 每句话说过几次。同一件事反复说会摧毁提示的价值：实测 T06 有一轮，模型
+        # 平移窗户（正是响应上一句提醒）之后，族关系还没到位，于是又被**一模一样**的
+        # 一句话说了一遍 —— 它接着又移了一次，越移越偏。说两遍是提醒，说三遍是噪音。
+        self._said = {}
         self.stats = {"openings_hit": 0, "openings_miss": 0,
                       "families_hit": 0, "families_miss": 0, "purges": 0,
                       "after_change": 0, "after_change_ms": 0.0,
-                      "views_recomputed": 0}
+                      "views_recomputed": 0, "suppressed": 0}
 
     # ------------------------------------------------------------ 代际
 
@@ -152,7 +156,27 @@ class Topology:
         self.stats["after_change"] += 1
         self.stats["after_change_ms"] = round(
             self.stats["after_change_ms"] + (time.perf_counter() - t0) * 1000, 1)
-        return out or None
+        return self._once(out)
+
+    def _once(self, diff, limit=2):
+        """同一件事最多说 limit 次。
+
+        为什么会重复：模型按提示改了、但没改到位，下一轮族关系依然是那样，于是同一句话
+        又被推一遍。它看到「还是 C014 没填满洞口」会以为自己没改，然后改第二次、第三次 ——
+        越改越偏。说两遍足够（一遍提醒、一遍确认它确实没生效），第三遍起闭嘴。
+        """
+        if not diff:
+            return None
+        kept = []
+        for d in diff:
+            sig = (d.get("kind"), d.get("wall"), tuple(d.get("sids") or []))
+            n = self._said.get(sig, 0)
+            if n >= limit:
+                self.stats["suppressed"] += 1
+                continue
+            self._said[sig] = n + 1
+            kept.append(d)
+        return kept or None
 
     @staticmethod
     def _touches(view, changed):
