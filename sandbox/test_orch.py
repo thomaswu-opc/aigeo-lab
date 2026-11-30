@@ -577,6 +577,13 @@ for _i in range(3):
 check("同参数重复调用被拒（3 次上限）",
       len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"]), 3)
 check("被拒的调用确实没执行", lp_r.steps[-1].get("rejected") is True, True)
+# 「不执行」不等于「不告诉它答案」：拒绝时要把上次的返回原样带上，
+# 否则模型手里没数，往往换一次参数重查 —— 两轮才拿到一次的信息。
+_dup = [s for s in lp_r.steps if s.get("why_rejected") == "同参数重复调用"]
+check("重复被拒时仍把上次返回带上",
+      bool(_dup) and "直接用即可" in (_dup[0].get("obs") or ""), True)
+check("带上的确实是上次那份返回",
+      bool(_dup) and "C007" in (_dup[0].get("obs") or ""), True)
 lp_r._call("select", {"items": ["C007"]}, "第 4 次")
 check("拒满 3 次后放行", bool(lp_r.steps[-1].get("rejected")), False)
 # 一旦几何变了，同一个读数就重新合法（改完复核）
