@@ -77,7 +77,7 @@ def main():
                 "--max-turns", str(turns), "--orbits", "2", "--no-video"])
 
     print("== 独立验收（只读磁盘产物，不读智能体的报告）==", flush=True)
-    r = subprocess.run([sys.executable, "verify_edits.py"], cwd=HERE)
+    r = subprocess.run([sys.executable, "verify_edits.py", "--skip-t01"], cwd=HERE)
     raise SystemExit(r.returncode)
 
 

@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import struct
 import urllib.parse
 
 import numpy as np
@@ -188,8 +189,42 @@ def load_obj(path, keep_names=False):
 # ---------------------------------------------------------------- glTF
 
 
+def _read_glb(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) < 20:
+        raise ValueError("Incomplete GLB header")
+    magic, version, length = struct.unpack_from("<4sII", data)
+    if magic != b"glTF" or version != 2 or length != len(data):
+        raise ValueError("Invalid GLB 2.0 header")
+    size, kind = struct.unpack_from("<I4s", data, 12)
+    cursor = 20 + size
+    if kind != b"JSON" or size % 4 or cursor > length:
+        raise ValueError("Invalid GLB JSON chunk")
+    document = json.loads(data[20:cursor].decode("utf-8"))
+    binary = None
+    while cursor < length:
+        if cursor + 8 > length:
+            raise ValueError("Incomplete GLB chunk header")
+        size, kind = struct.unpack_from("<I4s", data, cursor)
+        start = cursor + 8
+        cursor = start + size
+        if size % 4 or cursor > length:
+            raise ValueError("Invalid GLB chunk length")
+        if kind == b"BIN\0":
+            if binary is not None:
+                raise ValueError("Duplicate GLB BIN chunk")
+            binary = data[start:cursor]
+    return document, binary
+
+
 def load_gltf(path, keep_names=False):
-    g = json.load(open(path, encoding="utf-8"))
+    binary = None
+    if os.path.splitext(path)[1].lower() == ".glb":
+        g, binary = _read_glb(path)
+    else:
+        with open(path, encoding="utf-8") as f:
+            g = json.load(f)
     base = os.path.dirname(path)
     bin_cache = {}
 
@@ -203,8 +238,13 @@ def load_gltf(path, keep_names=False):
                 bin_cache[i] = base64.b64decode(uri.split(",", 1)[1])
             elif uri:
                 bin_cache[i] = open(os.path.join(base, urllib.parse.unquote(uri)), "rb").read()
+            elif i == 0 and binary is not None:
+                size = g["buffers"][i]["byteLength"]
+                if not 0 <= len(binary) - size <= 3:
+                    raise ValueError("GLB BIN chunk length does not match buffer byteLength")
+                bin_cache[i] = binary[:size]
             else:
-                raise ValueError("glTF 的 buffer %d 没有 uri（GLB 内嵌块未支持）" % i)
+                raise ValueError("glTF buffer %d has no URI or embedded BIN data" % i)
         return bin_cache[i]
 
     CT = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}

@@ -729,6 +729,8 @@
           "net_width_54_m": 5.4,
           "window_width_m": 1.4,
           "window_height_m": 1.4,
+          "window_height_after_m": 1.4,
+          "output_path": "runs/edit06/room_w6.0_square.gltf",
           "window_center_x_6_m": 7.6,
           "window_center_x_54_m": 7.3,
           "round_opening_area_m2": 1.96,

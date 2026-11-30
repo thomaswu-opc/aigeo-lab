@@ -39,6 +39,7 @@ from agent import schema as sch
 #      对最终成果没影响，但反复做就是死循环，必须打断。
 # 纯测量任务（read_only）跳过 EDIT_PLAN，直接进 EDIT，由编排层自动 pass 占位。
 PHASES = ["SURVEY", "IDENTIFY", "MEASURE", "EDIT_PLAN", "EDIT", "DIFF", "VERIFY", "REPORT"]
+LEGACY_PHASES = ["SURVEY", "IDENTIFY", "MEASURE", "VERIFY", "EDIT", "REVALIDATE", "REPORT"]
 
 # 阶段 → 允许的几何工具。RECOVER 是唯一可跨类诊断的阶段，但也不许提交答案。
 #
@@ -428,6 +429,12 @@ class Loop:
         self._edit_before_snap = None
         self.L = ledger
         self.policy = policy
+        self.phases = PHASES
+        if getattr(policy, "legacy", False):
+            self.phases = LEGACY_PHASES
+            if policy.legacy_read_only:
+                self.read_only = True
+                self.phases = [phase for phase in LEGACY_PHASES if phase != "REVALIDATE"]
         self.card_text = card_text
         self.card_path = card_path
         self.model_path = model_path
@@ -549,7 +556,7 @@ class Loop:
     def run(self):
         self.L.append("agent_start", {
             "card": self.card_path, "model": self.model_path,
-            "phases": PHASES, "gates": {k: sorted(v) for k, v in PHASE_TOOLS.items()},
+            "phases": self.phases, "gates": {k: sorted(v) for k, v in PHASE_TOOLS.items()},
             "max_turns": self.max_turns, "hard_turns": self.hard_turns,
             "wall_budget": self.wall_budget, "hard_wall": self.hard_wall,
             "policy": getattr(self.policy, "kind", "?"),
@@ -1982,11 +1989,11 @@ class Loop:
                                "rejected": True, "why": why,
                                "obs": "还不能进入下一阶段。这一阶段的判定是：%s。" % need})
             return
-        i = PHASES.index(self.phase) if self.phase in PHASES else 0
+        i = self.phases.index(self.phase) if self.phase in self.phases else 0
         if self.phase == "RECOVER":
             target = self._recover_from or "IDENTIFY"
         else:
-            target = PHASES[min(i + 1, len(PHASES) - 1)]
+            target = self.phases[min(i + 1, len(self.phases) - 1)]
         # 纯测量任务没有写层可规划，跳过 EDIT_PLAN 直接进 EDIT（编排层在那里写 pass 占位）。
         # 只把 EDIT_PLAN 的门控设为恒过是不够的：模型看到阶段目标是「规划怎么改几何」，
         # 但自己根本没有要改的东西，于是既不 plan_edit 也不 advance，卡死在这一阶段 ——
@@ -2325,7 +2332,8 @@ class Loop:
         # 于是 status=OK 而答案里三个关键量都是「未知」。有些项确实量不出来，但那种情况
         # 该写进 unknowns 说明缺哪一步，而不是在数值键上留一个占位词 —— 所以给它两版去改。
         if isinstance(_vals, dict) and _vals and self._has_numbers() and self._null_rejects < 2:
-            nulls = [k for k, x in _vals.items() if _is_placeholder(x)]
+            nulls = [k for k, x in _vals.items()
+                     if _is_placeholder(x) and not (k == "unknowns" and x == [])]
             if nulls:
                 self._null_rejects += 1
                 problems.append(

@@ -217,6 +217,8 @@ turns.append({
             "net_width_54_m": 5.4,
             "window_width_m": 1.4,
             "window_height_m": 1.4,
+            "window_height_after_m": 1.4,
+            "output_path": "runs/edit06/room_w6.0_square.gltf",
             "window_center_x_6_m": 7.6,
             "window_center_x_54_m": 7.3,
             "round_opening_area_m2": 1.96,
@@ -242,5 +244,6 @@ ep = {"note": "T06 的决策记录。一次加宽 = 替换一张锚点表；一�
       "card": "tasks/T06.md", "turns": turns}
 
 out = os.path.join(HERE, "episodes", "T06.edit.json")
-json.dump(ep, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+with open(out, "w", encoding="utf-8", newline="\n") as f:
+    json.dump(ep, f, ensure_ascii=False, indent=2)
 print("wrote", out, len(turns), "turns")

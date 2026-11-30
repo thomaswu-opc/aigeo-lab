@@ -13,6 +13,7 @@
 期望值来自原始模型与题面给的约束（净宽 6.0 / 5.4、窗洞 1.4、面积相同等），
 不是从智能体的答案里抄的 —— 抄答案的验收没有任何意义。
 """
+import argparse
 import glob
 import json
 import math
@@ -20,6 +21,10 @@ import os
 import sys
 
 import numpy as np
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--skip-t01", action="store_true", help="Skip the separate online T01 workflow")
+args = parser.parse_args()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -1375,11 +1380,12 @@ def t01_checks():
 
 
 # ---------------------------------------------------------------- T-01
-try:
-    t01_checks()
-except FileNotFoundError as e:
-    check("T01", "T01 四小问的运行记录", "缺失", "runs/t01_1k、t01_3b、t01_1_rot90、t01_3_rot90",
-          False, "先跑：python run_t01.sh（%s）" % os.path.basename(str(e)))
+if not args.skip_t01:
+    try:
+        t01_checks()
+    except FileNotFoundError as e:
+        check("T01", "T01 四小问的运行记录", "缺失", "runs/t01_1k、t01_3b、t01_1_rot90、t01_3_rot90",
+              False, "先跑：python run_t01.sh（%s）" % os.path.basename(str(e)))
 
 # ---------------------------------------------------------------- 输出
 if not ROWS:

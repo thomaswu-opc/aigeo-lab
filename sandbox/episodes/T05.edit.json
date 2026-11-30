@@ -430,6 +430,7 @@
           ],
           "p1_fixed_distance_to_door_m": 1.02,
           "p1_shift_right_m": "@mv_shift.delta[0]",
+          "min_move_position": "位置 2",
           "p1_fixed_distance_after_reload_m": 1.02
         },
         "evidence": [
