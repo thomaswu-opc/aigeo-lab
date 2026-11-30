@@ -492,6 +492,13 @@ def test_topology_push():
     check("推通道", "改动不涉及查过的视角就不推",
           (bus3.topology.after_change(cf, {"OTHER"}), n3["n"]), (None, n_before))
 
+    # 同一件事说两遍是提醒，第三遍是噪音（模型会以为自己没改，越改越偏）
+    bus5 = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l5.jsonl")))
+    item = [{"kind": "opening_shape", "wall": "W1", "sids": ["G1"]}]
+    check("推通道", "同一件事第一遍说", len(bus5.topology._once(item) or []), 1)
+    check("推通道", "第二遍还说", len(bus5.topology._once(item) or []), 1)
+    check("推通道", "第三遍就闭嘴", bus5.topology._once(item), None)
+
 
 if __name__ == "__main__":
     test_resolve()
