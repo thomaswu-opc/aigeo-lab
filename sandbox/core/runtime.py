@@ -121,6 +121,21 @@ class Bus:
     def touch(self):
         self.gen += 1
 
+    @property
+    def topology(self):
+        """场景拓扑状态（洞口 / 族 / 成员归属）。惰性创建，见 core/topology.py。
+
+        为什么挂在总线上：它是「场景长什么样」的派生量，生命周期与场景一致。
+        为什么惰性创建：core.topology 不该在 import 期就被拉起来（它按代清缓存，
+        用一个实例就够），也避免 core 内部两块互相 import。
+        """
+        t = self.__dict__.get("_topology")
+        if t is None:
+            from core.topology import Topology
+            t = Topology(self)
+            self.__dict__["_topology"] = t
+        return t
+
     def missing_msg(self, sid):
         """「场景里没有 X」的完整解释：现在有哪些、X 是否已被拆件换号。"""
         have = [s.sid for s in self.scene]

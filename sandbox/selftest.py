@@ -351,6 +351,67 @@ def test_sweep_rotate_relative():
           round(base["first_contact_deg"], 3))
 
 
+def test_topology():
+    """拓扑层：什么时候重算、什么时候复用。
+
+    这里用假的 compute 计数，不碰真实几何 —— 这一层要保证的是**缓存语义**
+    （按代失效、按参数分键、不认墙的顺序），不是几何算得对不对。
+    几何那部分由 test_orch 与 bench 覆盖。
+    """
+    bus = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l.jsonl")))
+    calls = {"n": 0}
+
+    def compute(b, walls, items, **params):
+        calls["n"] += 1
+        return ([{"wall": walls[0], "round": calls["n"]}], [], [])
+
+    _, _, _, c1 = bus.topology.families(["W1"], ["W1"], {"tol_rel": 0.02}, compute)
+    _, _, _, c2 = bus.topology.families(["W1"], ["W1"], {"tol_rel": 0.02}, compute)
+    check("拓扑层", "同代同参数复用", (c1, c2, calls["n"]), (False, True, 1))
+
+    _, _, _, c3 = bus.topology.families(["W1"], ["W1"], {"tol_rel": 0.05}, compute)
+    check("拓扑层", "换参数不复用", (c3, calls["n"]), (False, 2))
+
+    # 墙的顺序不该影响判定：族是场景的性质，不是「你按什么顺序问」的函数
+    bus.topology.families(["W2", "W1"], [], {"tol_rel": 0.02}, compute)
+    n_before = calls["n"]
+    bus.topology.families(["W1", "W2"], [], {"tol_rel": 0.02}, compute)
+    check("拓扑层", "墙序不同仍是同一份", calls["n"], n_before)
+
+    # 改几何 -> 整代作废。这是整套缓存能成立的前提。
+    bus.touch()
+    _, _, _, c4 = bus.topology.families(["W1"], ["W1"], {"tol_rel": 0.02}, compute)
+    check("拓扑层", "改几何后必须重算",
+          (c4, calls["n"], bus.topology.stats["purges"]), (False, 4, 1))
+
+    # 洞口缓存：同代同墙命中，换 min_area 另算一份
+    def op_compute(b, sid, min_area):
+        calls["n"] += 1
+        return {"sid": sid, "min_area": min_area}
+
+    bus.topology.openings("W9", op_compute, 1e-3)
+    n0 = calls["n"]
+    v = bus.topology.openings("W9", op_compute, 1e-3)
+    check("拓扑层", "洞口同代命中", (calls["n"], v["sid"]), (n0, "W9"))
+    bus.topology.openings("W9", op_compute, 0.5)
+    check("拓扑层", "换 min_area 另算", calls["n"], n0 + 1)
+
+    # parts 拆件改场景，代际必须 +1（这条以前漏了，拆完再查族会拿到拆之前的结构）
+    import numpy as np
+
+    from tools.world import Solid
+
+    a = _box("A", [0, 0, 0], [1, 1, 1])
+    b = _box("B", [3, 0, 0], [4, 1, 1])
+    two = Solid("C001", "two-boxes",
+                np.vstack([a.P, b.P]), np.vstack([a.F, b.F + len(a.P)]), "test")
+    bus2 = _scene_bus(two)
+    g0 = bus2.gen
+    r = bus2.call("parts", {"sid": "C001", "keep_original": False})
+    check("拓扑层", "parts 拆件后代际递增", (r["n"], bus2.gen - g0), (2, 1))
+    check("拓扑层", "拆件后旧编号作废", "C001" in [s.sid for s in bus2.scene], False)
+
+
 if __name__ == "__main__":
     test_resolve()
     test_result_sids()
@@ -367,5 +428,6 @@ if __name__ == "__main__":
     test_audit_card_keys()
     test_arg_coerce()
     test_sweep_rotate_relative()
+    test_topology()
     print("\n%s" % ("全部通过" if FAILED == 0 else "%d 项失败" % FAILED))
     sys.exit(1 if FAILED else 0)
