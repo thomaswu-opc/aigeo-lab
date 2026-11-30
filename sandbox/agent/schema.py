@@ -80,6 +80,9 @@ _KEEP = ("sid", "d0", "d1", "d2", "min_thickness", "z_min", "axis_aligned",
          # shape / rect_fill 是「这个洞是不是矩形」的唯一判据：外接矩形的宽高对圆洞和方洞
          # 完全一样（1.4×1.4 的方洞与 Ø1.58 的圆洞外接是同量级），只有这个比值能分开它们。
          "openings", "touches_top", "resolution", "shape", "rect_fill",
+         # net_area 是实际缺料面积（圆洞的 area 只是外接矩形，会大 26%）。
+         # 少这个，圆洞就只能报外接矩形面积 —— T06 第 2 问会答成「证据不足」。
+         "net_area",
          "residual", "rms", "max",
          # 配准解的平面分量。少了 translate_plane，调用方只能拿到含轴向分量的
          # 三维平移，一不小心就把「插脚中心搬到槽底」当成水平移动量用掉。

@@ -266,10 +266,13 @@ def _components(mask):
       pre="构件是板状（最短边明显小于另两边），且至少有一个平面主导面",
       degrade="曲面构件（壳、圆柱面）没有定义良好的面内缺料，会直接报错；"
               "构件被拆成多块实体时，先 merge 再查",
-      returns="{sid, thickness, axes, wall, openings:[{center, width, height, area, rect_fill, "
-              "shape, sill_z, grounded, touches_top, rect, corners, prism}], n, resolution}"
-              "；area 是外接矩形面积，rect_fill 是实际缺料/外接矩形（1=矩形、0.785=圆），"
-              "shape 是 rect|round|notched 三分类",
+      returns="{sid, thickness, axes, wall, openings:[{center, width, height, area, net_area, "
+              "rect_fill, shape, sill_z, grounded, touches_top, rect, corners, prism}], "
+              "n, resolution}"
+              "；area 是外接矩形面积，net_area 是实际缺料面积（圆洞比 area 小 21%，"
+              "但它是网格估算，±0.5%，不要拿它反算直径），rect_fill = net_area/area"
+              "（1=矩形、0.785=圆），shape 是 rect|round|notched。"
+              "圆洞的精确直径用 segment（内环面积）或 profile（切面轮廓），那两个是精确的",
       unit="m / m²")
 def t_openings(bus, sid, min_area=1e-3):
     """同一代之内重复问同一面墙，直接给上次那份。
@@ -349,8 +352,13 @@ def _openings_compute(bus, sid, min_area=1e-3):
             "width": round(w, 6),
             "height": round(h, 6),
             "area": round(w * h, 6),
-            # area 是**外接矩形**面积（圆洞也按宽高算）。实际缺料面积 = area * rect_fill，
-            # shape 是由 rect_fill 推的粗分类（rect / round / notched），只描述几何，不涉语义。
+            # area 是**外接矩形**面积（圆洞也按宽高算）。net_area 才是实际缺料面积，
+            # 圆洞的 area 会偏大 26%（1.96 被算成 2.48）。
+            # 注意 net_area 是**面内缺料网格**估算（格子中心判内外），实测圆洞 1.9552
+            # 对真值 1.96，差 0.24% —— 够判形状和量级，不够写 1 mm 级的答案。
+            # 要精确直径不要拿它反算（2√(A/π) 会给出 1.578 而真值是 1.582），
+            # 应当用 segment 读内环面积、或用 profile 切一刀取轮廓 —— 这两条是精确的。
+            "net_area": round(fill_area, 6),
             "rect_fill": round(rect_fill, 4),
             "shape": shape,
             "sill_z": round(v0 if v == 2 else float(lo[2]), 6),

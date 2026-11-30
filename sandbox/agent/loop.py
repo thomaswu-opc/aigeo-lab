@@ -1249,7 +1249,7 @@ class Loop:
         # 没有这一条，T06 那种「墙改圆了、玻璃还是方片」在那一轮没有任何反馈 ——
         # 模型得自己想起来「我刚才是不是该回头查一次族」，而它通常想不起来。
         if self.bus.gen != gen0:
-            note = self._topology_note()
+            note = self._topology_note(_arg_sids(args))
             if note and isinstance(obs, str) and obs.rstrip().endswith("}"):
                 obs = (obs.rstrip()[:-1]
                        + ',"_topology":%s}' % json.dumps(note, ensure_ascii=False))
@@ -1653,16 +1653,19 @@ class Loop:
 
     # ------------------------------------------------------------ 阶段推进
 
-    def _topology_note(self):
+    def _topology_note(self, changed=None):
         """几何刚被改过：用族的前后差异写一句「谁跟不上了」。
 
-        只在模型**之前查过族**时才有内容（拓扑层记着上一次看过的视角）。没查过就不推 ——
-        推了等于替它判断「哪里该看」，而那是它自己的活；编排层只负责把已经发生的事实
-        摆到眼前，不负责替它分配注意力。
+        `changed` 是这一步被改的 sid 集合，用来挑视角：改了 C006 就只看「洞口在 C006 /
+        成员里有 C006」的那些族，不去重算无关的墙 —— 否则每次编辑都要把所有查过的族
+        重算一遍，既慢又容易冒出与本次改动无关的噪声。
+
+        只在模型**之前查过族**时才有内容。没查过就不推 —— 推了等于替它判断「哪里该看」，
+        而那是它自己的活；编排层只负责把已经发生的事实摆到眼前。
         """
         try:
             from tools.family import _families          # 惰性：避免 import 期循环
-            diff = self.bus.topology.after_change(_families)
+            diff = self.bus.topology.after_change(_families, changed)
         except Exception:
             # 推送失败绝不能让一次编辑作废：这里吞掉异常，只当「没什么要说的」。
             return None
@@ -1707,9 +1710,10 @@ class Loop:
         if not isinstance(out, dict):
             return
         KEEP = {
-            # 洞口：谁落地=门、谁有窗台=窗；shape/rect_fill 决定「这个洞是不是矩形」
+            # 洞口：谁落地=门、谁有窗台=窗；shape/rect_fill 决定「这个洞是不是矩形」，
+            # net_area 是实际缺料面积（area 只是外接矩形，圆洞会大 26%）
             "openings": ("grounded", "sill_z", "width", "height", "area",
-                         "shape", "rect_fill"),
+                         "shape", "rect_fill", "net_area"),
             # 族：哪面墙、什么性质
             "assembly": ("wall", "facts", "opening", "label_scope"),
             # 距离/夹角/间隙：核心测量值
