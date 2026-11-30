@@ -83,6 +83,10 @@ _KEEP = ("sid", "d0", "d1", "d2", "min_thickness", "z_min", "axis_aligned",
          # net_area 是实际缺料面积（圆洞的 area 只是外接矩形，会大 26%）。
          # 少这个，圆洞就只能报外接矩形面积 —— T06 第 2 问会答成「证据不足」。
          "net_area",
+         # 拉伸会把洞口一起拉变形（顶点级重映射），hole_hint 给的正是「会变成多宽」
+         # 和「保宽该用哪些锚点」。它挂在 stretched 的元素里，不放进白名单就会被裁掉，
+         # 模型于是完全看不到「你把窗洞从 1.4 拉成了 1.72」这件事。
+         "hole_hint", "span_before", "width_before", "width_after",
          "residual", "rms", "max",
          # 配准解的平面分量。少了 translate_plane，调用方只能拿到含轴向分量的
          # 三维平移，一不小心就把「插脚中心搬到槽底」当成水平移动量用掉。
