@@ -464,6 +464,8 @@ except OSError:
 
 # 7l. emit 硬门控：清单未完成占比高时拒 emit（_dispatch 路径），最多拒 2 次后放行
 lp_i = mk_editloop()
+lp_i.bus.scene = [Solid("C007", "fixture", np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]]),
+                        np.array([[0, 1, 2]]))]
 lp_i.phase = "EDIT"
 lp_i.edit_checklist = [
     {"tool": "translate", "sids": ["C007"], "target": "第一步", "done": False},
