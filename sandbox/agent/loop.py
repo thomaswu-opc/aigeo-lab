@@ -1076,11 +1076,21 @@ class Loop:
                         it["tool"], ",".join(it["sids"]) or "—")
                 elif not self.edits:
                     nxt = "这一阶段还没改过任何几何，先调编辑工具。"
-                obs = ("本次 %s 调用没有执行：它和 %s 是**同工具、同参数、几何也没变**，"
-                       "返回必然一字不差，再跑一遍拿不到新东西。%s"
-                       "要别的位置就把 sid / axis / 高度换掉，要复核就换个量法；"
-                       "（第 %d 次拒绝，再拒 %d 次会放行。）"
-                       % (name, first, nxt, self._edit_ro_rejects, left))
+                # 拒绝时把上次的返回原样带上。理由：这次调用确实不该执行（几何没变，
+                # 重算结果必然一字不差），但「不执行」不等于「不告诉它答案」——
+                # 原先把 obs 只写成一段说明，模型手里没数，往往再换一次参数重查，
+                # 等于用两轮拿一次的信息。现在一轮就拿到数，只是提示它别再问了。
+                prev = next((s for s in reversed(self.steps)
+                             if s.get("id") == first), None)
+                prev_obs = (prev or {}).get("obs") or ""
+                if len(prev_obs) > 1000:
+                    prev_obs = prev_obs[:1000] + " …（后续省略，原文在步骤 %s）" % first
+                obs = ("本次 %s 调用没有执行：它和 %s 是同工具、同参数，且几何自那之后没有变化 —— "
+                       "重算一遍返回的必然还是下面这份，直接用即可：\n%s\n"
+                       "%s"
+                       "（第 %d 次重复；再重复 %d 次后按放行处理，但那时结果仍是这一份。）"
+                       % (name, first, prev_obs, nxt,
+                          self._edit_ro_rejects, left))
                 self.steps.append({"id": sid, "phase": self.phase, "tool": name,
                                    "args": _short(args, 200), "why": why,
                                    "rejected": True, "why_rejected": "同参数重复调用",
