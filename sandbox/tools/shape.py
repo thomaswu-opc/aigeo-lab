@@ -106,6 +106,11 @@ def t_parts(bus, sid, min_tri=2, keep_original=False):
                             "编号不变，直接按 %s 继续。" % (sid, sid))}
     out = []
     k = 0
+    # 场景即将改变（新增 k 个子件，可能还移除父件），代际先 +1：拓扑层
+    # （core/topology.py）与指纹缓存都按 bus.gen 整代作废。以前这里漏了 touch，
+    # 拆完件再查洞口/族会拿到「拆之前那面墙」的结构 —— 而那个 sid 已经不在场景里了。
+    # 放在循环之前，是为了让循环里的 geom.describe(sub) 也落在新代上，不留旧代残键。
+    bus.touch()
     for idx in comps:
         idx = np.asarray(idx, int)
         verts = np.unique(S.F[idx])

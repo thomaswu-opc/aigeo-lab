@@ -577,6 +577,13 @@ for _i in range(3):
 check("同参数重复调用被拒（3 次上限）",
       len([e for e in lp_r.L if e.get("kind") == "edit_ro_reject"]), 3)
 check("被拒的调用确实没执行", lp_r.steps[-1].get("rejected") is True, True)
+# 「不执行」不等于「不告诉它答案」：拒绝时要把上次的返回原样带上，
+# 否则模型手里没数，往往换一次参数重查 —— 两轮才拿到一次的信息。
+_dup = [s for s in lp_r.steps if s.get("why_rejected") == "同参数重复调用"]
+check("重复被拒时仍把上次返回带上",
+      bool(_dup) and "直接用即可" in (_dup[0].get("obs") or ""), True)
+check("带上的确实是上次那份返回",
+      bool(_dup) and "C007" in (_dup[0].get("obs") or ""), True)
 lp_r._call("select", {"items": ["C007"]}, "第 4 次")
 check("拒满 3 次后放行", bool(lp_r.steps[-1].get("rejected")), False)
 # 一旦几何变了，同一个读数就重新合法（改完复核）
@@ -718,6 +725,82 @@ check("缺卡面键被拒", lp_ck.audit_rejects, 1)
 check("缺键后留在 VERIFY（能补量也能交卷）", lp_ck.phase, "VERIFY")
 _rej = [x for x in lp_ck.steps if x.get("id") == "audit"][-1]["obs"]
 check("驳回理由写明「不是复核、是补量」", "根本没量" in _rej, True)
+
+# 7t. reset 的代价：有「还没落盘」的改动时要先说清丢什么，别静默抹掉。
+#     实测 T07#2：110 轮里 reset 了 9 次，正方体拉高做了 11 遍、球一次没切，交了 6 个 null。
+#     它不是不知道要回原始态，是不知道 reset 会把它刚做完、还没 emit 的那一半一起丢掉。
+def mk_resetloop():
+    lp_ = mk_editloop()
+    lp_.phase = "EDIT"
+    lp_.edit_checklist = []            # 隔离 emit 门控，只看 reset 这道
+    lp_.bus.scene = [_Solid("C001", "cube",
+                            np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                                      [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], float),
+                            np.array([[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6],
+                                      [0, 4, 5], [0, 5, 1], [1, 5, 6], [1, 6, 2],
+                                      [2, 6, 7], [2, 7, 3], [3, 7, 4], [3, 4, 0]], int))]
+    # reset 要读 bus.pristine，测试里手动摆一份「初始快照」
+    lp_.bus.pristine = [(s.sid, s.name, s.P.copy(), s.F.copy(), s.src)
+                        for s in lp_.bus.scene]
+    return lp_
+
+
+lp_rs = mk_resetloop()
+check("没动过几何时 _unemitted_changes 为空", lp_rs._unemitted_changes(), [])
+lp_rs._call("stretch_axis", {"sids": ["C001"], "axis": 2,
+                             "anchors": [[0, 0], [1, 2]]}, "拉高")
+check("拉高后记下「未落盘的改动」", lp_rs._unemitted_changes(), [("stretch_axis", "C001")])
+lp_rs._dispatch({"tool": "reset", "args": {}, "why": "想回原始态"})
+check("有未落盘改动时 reset 被拒一次",
+      len([e for e in lp_rs.L if e.get("kind") == "reset_reject"]), 1)
+check("被拒的那一步留痕", lp_rs.steps[-1].get("rejected"), True)
+_rs = lp_rs.steps[-1]["obs"]
+check("说清会丢掉哪一处改动", "stretch_axis(C001)" in _rs, True)
+check("说清怎么不丢（先 emit 再 reset）", "emit" in _rs and "再 reset" in _rs, True)
+check("说清 reset 只回滚内存、不动已落盘文件", "已落盘的文件不受影响" in _rs, True)
+# 只拒 1 次：真要丢弃重来时原样再调一遍就放行（不做硬锁）
+_before_rs = len(lp_rs.L)
+lp_rs._dispatch({"tool": "reset", "args": {}, "why": "确实要丢弃重来"})
+check("原样再调一次就放行", bool(lp_rs.steps[-1].get("rejected")), False)
+check("放行后只拒过那 1 次",
+      len([e for e in lp_rs.L if e.get("kind") == "reset_reject"]), 1)
+# 落盘成功之后改动就有副本了，reset 不再需要拦
+lp_rs2 = mk_resetloop()
+lp_rs2._call("stretch_axis", {"sids": ["C001"], "axis": 2,
+                              "anchors": [[0, 0], [1, 2]]}, "拉高")
+_p_r = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", "_tmp_reset.gltf")
+lp_rs2._call("emit", {"path": _p_r, "sids": ["C001"], "fmt": "gltf"}, "先落盘")
+check("落盘后未落盘改动清零", lp_rs2._unemitted_changes(), [])
+lp_rs2._dispatch({"tool": "reset", "args": {}, "why": "落盘后回原始态"})
+check("落盘后 reset 不再被拦",
+      len([e for e in lp_rs2.L if e.get("kind") == "reset_reject"]), 0)
+check("落盘后 reset 真的执行了", len(lp_rs2.bus.scene), 1)
+for _p in (_p_r,):
+    try:
+        os.remove(_p)
+    except OSError:
+        pass
+
+
+# 7u. emit 门控的待办顺序：改几何的项必须排在体检项前面，并单独点名。
+#     实测 T07#2，门控说「还差 mesh_health(C001)、select(C001)、cut_plane(C000)、
+#     mesh_health(C000)」，agent 就回去把 C001 的 mesh_health 做了 20 次，
+#     真正没做的「切球」在第三位，110 轮里一次都没被执行。
+lp_ord = mk_editloop()
+lp_ord.phase = "EDIT"
+lp_ord.edit_checklist = [
+    {"tool": "mesh_health", "sids": ["C001"], "target": "体检"},
+    {"tool": "select", "sids": ["C001"], "target": "读回"},
+    {"tool": "cut_plane", "sids": ["C000"], "target": "切球"},
+    {"tool": "mesh_health", "sids": ["C000"], "target": "体检"},
+    {"tool": "emit", "sids": [], "target": "落盘"},
+]
+lp_ord._edit_done = {0}               # 只做完一项体检
+lp_ord._dispatch({"tool": "emit", "args": {"path": "_x.gltf"}, "why": "抢交"})
+_ord = [s for s in lp_ord.steps if s.get("tool") == "emit" and s.get("rejected")][-1]["obs"]
+check("改几何的待办被提到最前", _ord.index("cut_plane(sids=C000)") < _ord.index("select(sids=C001)"), True)
+check("单独点名「这几项是改几何的」", "改几何" in _ord, True)
+check("点名到具体是哪一项", "cut_plane(sids=C000)" in _ord.split("改几何")[1], True)
 
 print("\n%d 通过 / %d 失败" % (ok, fail))
 sys.exit(1 if fail else 0)

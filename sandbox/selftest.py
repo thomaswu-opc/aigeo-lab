@@ -15,7 +15,8 @@ import os  # noqa: E402
 import tempfile  # noqa: E402
 
 import tools.ops  # noqa: E402,F401  注册工具
-from agent.loop import _resolve_reason, _result_sids, SCOPE_LABELS, Loop  # noqa: E402
+from agent.loop import (_resolve_reason, _result_sids, _topology_text, SCOPE_LABELS,
+                        Loop)  # noqa: E402
 from core.runtime import Bus, Ledger  # noqa: E402
 
 FAILED = 0
@@ -351,6 +352,154 @@ def test_sweep_rotate_relative():
           round(base["first_contact_deg"], 3))
 
 
+def test_topology():
+    """拓扑层：什么时候重算、什么时候复用。
+
+    这里用假的 compute 计数，不碰真实几何 —— 这一层要保证的是**缓存语义**
+    （按代失效、按参数分键、不认墙的顺序），不是几何算得对不对。
+    几何那部分由 test_orch 与 bench 覆盖。
+    """
+    bus = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l.jsonl")))
+    calls = {"n": 0}
+
+    def compute(b, walls, items, **params):
+        calls["n"] += 1
+        return ([{"wall": walls[0], "round": calls["n"]}], [], [])
+
+    _, _, _, c1 = bus.topology.families(["W1"], ["W1"], {"tol_rel": 0.02}, compute)
+    _, _, _, c2 = bus.topology.families(["W1"], ["W1"], {"tol_rel": 0.02}, compute)
+    check("拓扑层", "同代同参数复用", (c1, c2, calls["n"]), (False, True, 1))
+
+    _, _, _, c3 = bus.topology.families(["W1"], ["W1"], {"tol_rel": 0.05}, compute)
+    check("拓扑层", "换参数不复用", (c3, calls["n"]), (False, 2))
+
+    # 墙的顺序不该影响判定：族是场景的性质，不是「你按什么顺序问」的函数
+    bus.topology.families(["W2", "W1"], [], {"tol_rel": 0.02}, compute)
+    n_before = calls["n"]
+    bus.topology.families(["W1", "W2"], [], {"tol_rel": 0.02}, compute)
+    check("拓扑层", "墙序不同仍是同一份", calls["n"], n_before)
+
+    # 改几何 -> 整代作废。这是整套缓存能成立的前提。
+    bus.touch()
+    _, _, _, c4 = bus.topology.families(["W1"], ["W1"], {"tol_rel": 0.02}, compute)
+    check("拓扑层", "改几何后必须重算",
+          (c4, calls["n"], bus.topology.stats["purges"]), (False, 4, 1))
+
+    # 洞口缓存：同代同墙命中，换 min_area 另算一份
+    def op_compute(b, sid, min_area):
+        calls["n"] += 1
+        return {"sid": sid, "min_area": min_area}
+
+    bus.topology.openings("W9", op_compute, 1e-3)
+    n0 = calls["n"]
+    v = bus.topology.openings("W9", op_compute, 1e-3)
+    check("拓扑层", "洞口同代命中", (calls["n"], v["sid"]), (n0, "W9"))
+    bus.topology.openings("W9", op_compute, 0.5)
+    check("拓扑层", "换 min_area 另算", calls["n"], n0 + 1)
+
+    # parts 拆件改场景，代际必须 +1（这条以前漏了，拆完再查族会拿到拆之前的结构）
+    import numpy as np
+
+    from tools.world import Solid
+
+    a = _box("A", [0, 0, 0], [1, 1, 1])
+    b = _box("B", [3, 0, 0], [4, 1, 1])
+    two = Solid("C001", "two-boxes",
+                np.vstack([a.P, b.P]), np.vstack([a.F, b.F + len(a.P)]), "test")
+    bus2 = _scene_bus(two)
+    g0 = bus2.gen
+    r = bus2.call("parts", {"sid": "C001", "keep_original": False})
+    check("拓扑层", "parts 拆件后代际递增", (r["n"], bus2.gen - g0), (2, 1))
+    check("拓扑层", "拆件后旧编号作废", "C001" in [s.sid for s in bus2.scene], False)
+
+
+def test_topology_push():
+    """推通道：改完几何要主动说出「谁跟不上了」，而不是等模型想起来回头查。
+
+    这一条对应 T06 的真实失败：墙洞改圆了，玻璃还是方片，当轮没有任何反馈。
+    """
+    bus = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l.jsonl")))
+    old = [{"wall": "W1",
+            "opening": {"shape": "rect", "rect_fill": 1.0, "width": 1.4, "height": 1.4},
+            "members": [{"sid": "G1", "rel": "fill"}, {"sid": "F1", "rel": "edge"}]}]
+    new = [{"wall": "W1",
+            "opening": {"shape": "round", "rect_fill": 0.785, "width": 1.58, "height": 1.57},
+            "members": [{"sid": "G1", "rel": "fill"}, {"sid": "F1", "rel": "linked"}]}]
+    d = bus.topology._diff(old, new)
+    kinds = {x["kind"] for x in d}
+    check("推通道", "洞改圆要报形状不一致", "opening_shape" in kinds, True)
+    check("推通道", "关系退化要报", "member_downgraded" in kinds, True)
+    txt = _topology_text(d)
+    check("推通道", "文案点名到具体构件", ("G1" in txt and "F1" in txt), True)
+
+    # 洞没变形状、关系也没变 -> 不该推（推送不能变成每步一句废话）
+    quiet = bus.topology._diff(old, old)
+    check("推通道", "什么都没变就不推", quiet, [])
+
+    # 没查过族就不推：没东西可比，也不该替模型分配注意力
+    bus2 = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l2.jsonl")))
+    check("推通道", "没查过族不推",
+          bus2.topology.after_change(lambda b, w, i, **p: ([], [], [])), None)
+
+    # 查过族、几何变了 -> 自动对比，且只重算一次
+    calls = {"n": 0}
+
+    def compute(b, walls, items, **p):
+        calls["n"] += 1
+        fam = [{"wall": "W1", "opening": {"shape": "rect", "width": 1.4, "height": 1.4},
+                "members": [{"sid": "G1", "rel": "fill"}]}]
+        if calls["n"] > 1:          # 第二次（改完之后）洞口成了圆
+            fam[0]["opening"] = {"shape": "round", "rect_fill": 0.785,
+                                 "width": 1.58, "height": 1.57}
+        return (fam, [], [])
+
+    bus2.topology.families(["W1"], ["W1"], {}, compute)
+    bus2.touch()
+    d2 = bus2.topology.after_change(compute)
+    check("推通道", "改完几何自动对比",
+          (d2 is not None and d2[0]["kind"]), "opening_shape")
+    check("推通道", "after_change 只重算一次", calls["n"], 2)
+    check("推通道", "几何没动就不重复推",
+          bus2.topology.after_change(compute), None)
+
+    # 多视角：模型会先查后墙的窗族、再查左墙的门族，然后回头去改窗。
+    # 如果只记「最后一次视角」（门），改窗时重算门族当然没差异，推送整条落空 ——
+    # 实测 T06 第 2 次运行就是这样漏掉的。所以视角要按「改动落在谁身上」来挑。
+    n3 = {"n": 0}
+    state = {"w1": "rect"}
+
+    def cf(b, walls, items, **p):
+        n3["n"] += 1
+        w = walls[0]
+        shape = state["w1"] if w == "W1" else "rect"
+        return ([{"wall": w,
+                  "opening": {"shape": shape, "rect_fill": 0.785 if shape == "round" else 1.0,
+                              "width": 1.4, "height": 1.4},
+                  "members": [{"sid": "M_" + w, "rel": "fill"}]}], [], [])
+
+    bus3 = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l3.jsonl")))
+    bus3.topology.families(["W1"], [], {}, cf)      # 视角一
+    bus3.topology.families(["W2"], [], {}, cf)      # 视角二（最后查的）
+    state["w1"] = "round"
+    bus3.touch()
+    d3 = bus3.topology.after_change(cf, {"M_W1"})
+    check("推通道", "改的是一号视角就推一号",
+          (n3["n"], d3[0]["kind"] if d3 else None), (3, "opening_shape"))
+
+    # 改的实体两个视角都不涉及 -> 不重算、不推（不能变成每次编辑都全量重算）
+    bus3.touch()
+    n_before = n3["n"]
+    check("推通道", "改动不涉及查过的视角就不推",
+          (bus3.topology.after_change(cf, {"OTHER"}), n3["n"]), (None, n_before))
+
+    # 同一件事说两遍是提醒，第三遍是噪音（模型会以为自己没改，越改越偏）
+    bus5 = Bus(Ledger(os.path.join(tempfile.mkdtemp(), "l5.jsonl")))
+    item = [{"kind": "opening_shape", "wall": "W1", "sids": ["G1"]}]
+    check("推通道", "同一件事第一遍说", len(bus5.topology._once(item) or []), 1)
+    check("推通道", "第二遍还说", len(bus5.topology._once(item) or []), 1)
+    check("推通道", "第三遍就闭嘴", bus5.topology._once(item), None)
+
+
 if __name__ == "__main__":
     test_resolve()
     test_result_sids()
@@ -367,5 +516,7 @@ if __name__ == "__main__":
     test_audit_card_keys()
     test_arg_coerce()
     test_sweep_rotate_relative()
+    test_topology()
+    test_topology_push()
     print("\n%s" % ("全部通过" if FAILED == 0 else "%d 项失败" % FAILED))
     sys.exit(1 if FAILED else 0)
