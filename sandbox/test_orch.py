@@ -721,5 +721,29 @@ check("缺键后留在 VERIFY（能补量也能交卷）", lp_ck.phase, "VERIFY"
 _rej = [x for x in lp_ck.steps if x.get("id") == "audit"][-1]["obs"]
 check("驳回理由写明「不是复核、是补量」", "根本没量" in _rej, True)
 
+# 7z. DIFF 读回失败不能锁死：`_enter_diff()` 只在进 DIFF 那一刻跑一次，
+#     若把 `_diff_done` 置 False，DIFF 门控就永远不成立，只能在 DIFF 里耗到预算耗尽，
+#     而 `_audit` 里那段「读回失败就退回 EDIT 重新导出」永远走不到。
+#     正确做法是放行并把错误留在报告里，由审计在交卷时驳回、退回 EDIT 重导。
+lp_df = mk_editloop()
+lp_df.phase = "DIFF"
+lp_df.read_only = False
+lp_df._edit_before_snap = {"C001": {"bbox_lo": [0, 0, 0], "bbox_hi": [1, 1, 1], "n_vert": 8}}
+_nope = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs", "_nope_missing.gltf")
+lp_df._emitted_artifacts = {_nope: (["C001"], True)}
+lp_df._enter_diff()
+check("读回失败仍然放行 DIFF（不锁死）", lp_df._diff_done, True)
+check("失败留在报告里", bool(lp_df._diff_report.get("errors")), True)
+check("报告写明会被退回 EDIT 重导", "退回 EDIT" in (lp_df._diff_report.get("note") or ""), True)
+check("DIFF 门控成立，可以往下走", lp_df._gate_pass(), True)
+# 交卷时同一份 errors 会把答案驳回，并退到 EDIT
+lp_df.phase = "VERIFY"
+lp_df.steps.append({"id": "e1", "phase": "EDIT", "tool": "emit",
+                    "args": '{"path": "x.gltf"}', "obs": '{"path": "x.gltf"}'})
+lp_df.emitted.add("x.gltf")
+lp_df._audit("a1", {"values": {}, "unknowns": [], "evidence": ["e1"]})
+check("读回失败的答案被驳回", lp_df.audit_rejects, 1)
+check("驳回后退回 EDIT 重导", lp_df.phase, "EDIT")
+
 print("\n%d 通过 / %d 失败" % (ok, fail))
 sys.exit(1 if fail else 0)

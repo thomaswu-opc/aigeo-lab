@@ -2080,9 +2080,19 @@ class Loop:
                                    for change in self._bbox_diff(before, after))
                 except (ValueError, OSError, KeyError, IndexError) as exc:
                     errors.append({"path": path, "error": str(exc)})
-        self._diff_done = not errors
+        # 读回失败**不能**卡在 DIFF。`_gate_pass()` 对 DIFF 的判定就是 `_diff_done`，
+        # 而 `_enter_diff()` 只在进 DIFF 那一刻跑一次 —— 置 False 就等于永久锁死该阶段，
+        # 之后只能在 DIFF 里耗到预算耗尽（`_audit` 里那段「读回失败就退回 EDIT 重新导出」
+        # 也就永远走不到，成了死代码）。
+        # 所以这里一律放行，把错误留在报告里：DIFF/VERIFY 阶段模型在 board 上看得到，
+        # 交卷时 `_audit` 会拿同一份 errors 驳回并把它退回 EDIT 重导 —— 那条路才是可恢复的。
+        self._diff_done = True
         self._diff_report = {"changed": changed, "n_changed": len(changed),
                              "artifacts": list(self._emitted_artifacts), "errors": errors}
+        if errors:
+            self._diff_report["note"] = (
+                "有产物读不回来（见 errors）：本次 diff 不完整。验收上等同于缺证 —— "
+                "交卷会被驳回并退回 EDIT，请重新 emit 一份能读回的文件。")
         if self.read_only:
             self._diff_report["note"] = "read_only"
         self.steps.append({"id": "diff_auto", "phase": "DIFF", "tool": "diff_auto",
