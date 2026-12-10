@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import tempfile
 
 import numpy as np
 
@@ -156,57 +157,44 @@ def _basis(n):
     return u, v
 
 
-def _ear_clip(pts2):
-    """二维多边形耳切。输入须逆时针（或凸）；退化时退回扇形，并如实上报。"""
-    idx = list(range(len(pts2)))
-    tri, guard = [], 0
+def _cut_polygons(rings, u, v):
+    from shapely import Polygon
 
-    def cross(a, b, c):
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    projected = [np.column_stack((ring @ u, ring @ v)) for ring in rings]
+    loops = [Polygon(coords) for coords in projected]
+    parents = []
+    for loop in loops:
+        containers = [i for i, other in enumerate(loops)
+                      if other.area > loop.area and other.contains(loop)]
+        parents.append(min(containers, key=lambda i: loops[i].area) if containers else None)
 
-    def inside(p, a, b, c):
-        d1, d2, d3 = cross(a, b, p), cross(b, c, p), cross(c, a, p)
-        return (d1 > 1e-14 and d2 > 1e-14 and d3 > 1e-14)
-
-    while len(idx) > 3 and guard < 4 * len(pts2) + 16:
-        guard += 1
-        cut = False
-        for m in range(len(idx)):
-            i0, i1, i2 = idx[m - 1], idx[m], idx[(m + 1) % len(idx)]
-            a, b, c = pts2[i0], pts2[i1], pts2[i2]
-            if cross(a, b, c) <= 1e-14:
-                continue
-            if any(inside(pts2[k], a, b, c) for k in idx if k not in (i0, i1, i2)):
-                continue
-            tri.append((i0, i1, i2))
-            idx.pop(m)
-            cut = True
-            break
-        if not cut:
-            break
-    if len(idx) == 3:
-        tri.append((idx[0], idx[1], idx[2]))
-        return tri, "ear"
-    if len(idx) > 3:
-        tri = [(idx[0], idx[m], idx[m + 1]) for m in range(1, len(idx) - 1)]
-        return tri, "fan"
-    return tri, "degenerate"
+    polygons = []
+    for i, shell in enumerate(projected):
+        depth = 0
+        parent = parents[i]
+        while parent is not None:
+            depth += 1
+            parent = parents[parent]
+        if depth % 2 == 0:
+            holes = [ring for j, ring in enumerate(projected) if parents[j] == i]
+            polygons.append(Polygon(shell, holes))
+    return polygons
 
 
-def _cap(rings, n, d, want_flip):
-    """把切口环封成平面面片。法向朝 +n（want_flip=True 时反向，保证壳朝外）。"""
+def _cap(polygons, n, d, want_flip):
+    from shapely import constrained_delaunay_triangles
+    from shapely.geometry.polygon import orient
+
     u, v = _basis(n)
     tris, notes = [], []
-    for ring in rings:
-        c = ring.mean(0)
-        p2 = np.stack([(ring - c) @ u, (ring - c) @ v], 1)
-        area2 = 0.5 * np.sum(p2[:, 0] * np.roll(p2[:, 1], -1) - np.roll(p2[:, 0], -1) * p2[:, 1])
-        if area2 < 0:
-            ring, p2 = ring[::-1], p2[::-1]
-        tri, how = _ear_clip([tuple(x) for x in p2])
-        notes.append({"n": len(ring), "area": round(abs(float(area2)), 9), "method": how})
-        for a, b, cc in tri:
-            tris.append((ring[a], ring[b], ring[cc]) if not want_flip else (ring[a], ring[cc], ring[b]))
+    for poly in polygons:
+        if not poly.is_valid:
+            raise ValueError("Invalid cut boundary")
+        for tri in constrained_delaunay_triangles(poly).geoms:
+            points = np.asarray(orient(tri, sign=-1 if want_flip else 1).exterior.coords)[:3]
+            tris.append(points[:, :1] * u + points[:, 1:] * v + d * n)
+        notes.append({"n": len(poly.exterior.coords) - 1, "holes": len(poly.interiors),
+                      "area": round(poly.area, 9), "method": "constrained_delaunay"})
     return tris, notes
 
 
@@ -550,17 +538,12 @@ def t_cut_plane(bus, sid, axis=2, value=0.0, normal=None, keep="above", cap=True
     h0 = mesh_report(S.P, S.F)
     P2, F2, segs, stats = _clip_halfspace(S.P, S.F, n, d, side)
     rings, dangling = _rings(segs)
-    cut_area = 0.0
     u, v = _basis(n)
-    for r in rings:
-        c = r.mean(0)
-        p2 = np.stack([(r - c) @ u, (r - c) @ v], 1)
-        cut_area += abs(0.5 * float(np.sum(p2[:, 0] * np.roll(p2[:, 1], -1)
-                                          - np.roll(p2[:, 0], -1) * p2[:, 1])))
+    polygons = _cut_polygons(rings, u, v)
+    cut_area = sum(poly.area for poly in polygons)
     cap_info = None
-    if cap and len(rings):
-        # 封口面要朝外：保留 above 时，远端是 -n 方向，盖子朝 -n
-        tris, notes = _cap(rings, n, d, want_flip=(side > 0))
+    if cap and polygons:
+        tris, notes = _cap(polygons, n, d, want_flip=(side > 0))
         if tris:
             base = len(P2)
             capP = np.vstack(tris)                                  # (n_cap_tri, 3, 3)
@@ -609,16 +592,29 @@ def t_mesh_health(bus, sids):
 def t_emit(bus, path, sids=None, fmt=None):
     solids = _sids(bus, sids) if sids else list(bus.scene)
     ext = os.path.splitext(path)[1].lower()
-    fmt = (fmt or ("gltf" if ext in (".gltf", ".glb") else "obj")).lower()
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    if fmt == "obj":
-        _write_obj(path, solids)
-        unit = None
-    else:
-        _write_gltf(path, solids, unit="metre")
-        unit = "metre"
+    fmt = (fmt or ext.lstrip(".") or "obj").lower()
+    if fmt not in {"obj", "gltf", "glb"} or (ext and ext != "." + fmt):
+        raise ValueError("Export format must match the OBJ, glTF or GLB extension")
+    if not solids:
+        raise ValueError("Cannot export an empty scene")
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
+        temp_path = tmp.name
+    try:
+        if fmt == "obj":
+            _write_obj(temp_path, solids)
+            unit = None
+        else:
+            _write_gltf(temp_path, solids, unit="metre", binary=(fmt == "glb"))
+            unit = "metre"
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
     return {"path": os.path.abspath(path), "format": fmt, "n_solids": len(solids),
-            "order": [S.sid for S in solids], "bytes": os.path.getsize(path),
+            "order": [S.sid for S in solids], "full_scene": not sids,
+            "bytes": os.path.getsize(path),
             "unit": unit,
             "note": "读回后 sid 按 order 顺序重编，前缀随格式：gltf→G000, obj→O000；"
                     "第 k 个对应 order[k]"}
@@ -639,7 +635,7 @@ def _write_obj(path, solids):
         f.write("\n".join(lines) + "\n")
 
 
-def _write_gltf(path, solids, unit="metre"):
+def _write_gltf(path, solids, unit="metre", binary=False):
     """写 glTF 2.0 单文件（buffer 用 base64 data URI）。
 
     选 glTF 而不是只写 OBJ 的原因：glTF 的规范单位是米，且允许在 asset.extras 里
@@ -672,11 +668,11 @@ def _write_gltf(path, solids, unit="metre"):
         return len(accessors) - 1
 
     for S in solids:
-        P = np.asarray(S.P, np.float32)
+        P = np.asarray(S.P, dtype="<f4")
         # 索引必须先展平再写：accessor.count 对 SCALAR 是「元素个数」，
         # 直接传 (n_tri,3) 会让 count 写成 n_tri，只落进 1/3 的索引 ——
         # 读回来是 1/3 个壳，几何不报错、体积正好是三分之一。踩过这个坑。
-        F = np.asarray(S.F, np.uint32).reshape(-1)
+        F = np.asarray(S.F, dtype="<u4").reshape(-1)
         a_pos = _add(P, "VEC3", 5126, 34962, minmax=True)
         a_idx = _add(F, "SCALAR", 5125, 34963)
         meshes.append({"name": S.sid, "primitives": [
@@ -692,11 +688,23 @@ def _write_gltf(path, solids, unit="metre"):
         "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.72, 0.76, 0.80, 1.0],
                                                 "metallicFactor": 0.0, "roughnessFactor": 0.85}}],
         "accessors": accessors, "bufferViews": views,
-        "buffers": [{"byteLength": len(blob),
-                     "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(blob)).decode()}],
+        "buffers": [{"byteLength": len(blob)}],
     }
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(g, f)
+    if binary:
+        document = json.dumps(g).encode("utf-8")
+        document += b" " * (-len(document) % 4)
+        blob.extend(b"\0" * (-len(blob) % 4))
+        length = 12 + 8 + len(document) + 8 + len(blob)
+        with open(path, "wb") as f:
+            f.write(struct.pack("<4sII", b"glTF", 2, length))
+            f.write(struct.pack("<I4s", len(document), b"JSON"))
+            f.write(document)
+            f.write(struct.pack("<I4s", len(blob), b"BIN\0"))
+            f.write(blob)
+    else:
+        g["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64.b64encode(blob).decode()
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(g, f)
 
 
 # ================================================================ 开口重建

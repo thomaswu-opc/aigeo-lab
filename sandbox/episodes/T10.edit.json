@@ -452,7 +452,8 @@
           "sweep_down_method": "@dn.method",
           "sweep_up_method": "@up.method",
           "sweep_limits": "@dn.limits",
-          "docked_contact": "@dock.contact"
+          "docked_contact": "@dock.contact",
+          "output_path": "@emit.path"
         },
         "evidence": [
           "lv_r",

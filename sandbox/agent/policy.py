@@ -155,6 +155,14 @@ class RecordedPolicy(Policy):
 
     def __init__(self, episode):
         self.turns = list(episode.get("turns") or [])
+        phases = {turn.get("phase") for turn in self.turns}
+        phase_pairs = zip(self.turns, self.turns[1:])
+        self.legacy = (
+            not phases.intersection({"EDIT_PLAN", "DIFF"})
+            and any(a.get("phase") == "MEASURE" and b.get("phase") == "VERIFY"
+                    for a, b in phase_pairs)
+        )
+        self.legacy_read_only = self.legacy and "REVALIDATE" not in phases
         self.note = episode.get("note", "")
         self.i = 0
         self.applied = {}                        # 编排层 turn 号 → 记录下标
