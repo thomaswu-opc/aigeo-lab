@@ -19,6 +19,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 import time
 
@@ -381,6 +382,35 @@ def _arg_sids(args):
     return out
 
 
+def _topology_text(diff, limit=2):
+    """把拓扑差异写成一句话。只陈述事实与它的后果，不写成「你必须……」的规则。
+
+    这跟 12 个硬拒的区别：硬拒是「你做了不该做的事」，这里是「你刚做的改动让
+    这几件对不上了」。前者要模型记住规则，后者它看一眼就知道了。
+    """
+    parts = []
+    for d in diff[:limit]:
+        k, wall, sids = d.get("kind"), d.get("wall"), d.get("sids") or []
+        who = "、".join(sids)
+        if k == "opening_shape":
+            parts.append("你刚改的 %s 洞口现在是 %s（rect_fill=%.3f，外接 %.3f×%.3f），"
+                         "族里 %s 仍是按矩形洞建的 —— 要它们同形状就得一并改。"
+                         % (wall, d.get("now"), d.get("rect_fill") or 0.0,
+                            d.get("width") or 0.0, d.get("height") or 0.0, who))
+        elif k == "member_lost":
+            parts.append("改完之后 %s 不再贴着 %s 的洞口（原来是 fill/edge 成员）——"
+                         "确认这是你要的结果，还是漏了一件。" % (who, wall))
+        elif k == "member_downgraded":
+            det = d.get("detail") or {}
+            why = "、".join("%s:%s→%s" % (s, v.get("was"), v.get("now"))
+                            for s, v in det.items())
+            parts.append("改完之后 %s 与 %s 洞口的关系退化了（%s）——"
+                         "它们还在，但不再填满洞口。" % (who, wall, why))
+    if len(diff) > limit:
+        parts.append("另有 %d 处同类变化。" % (len(diff) - limit))
+    return "".join(parts)
+
+
 def _resolve_reason(f, name, want, n, cur_sids, phase):
     """这一步能否消解失败 f。返回 same_tool / superset / recover_move_on / None。
 
@@ -495,6 +525,8 @@ class Loop:
         self._emit_last_sig = None
         self._emit_cur_sig = None
         self._emit_dup_rejects = 0
+        # reset 的「未落盘改动」拒绝次数：reset 会静默抹掉还没 emit 的成果，先拦一次说清代价。
+        self._reset_rejects = 0
         # EDIT 内的 edit 工具签名计数：同一 (tool, sids, delta) 重复 ≥2 次判空转，
         # 打断并提示回到 checklist 下一个未完成项。这是防「左挪 1mm 右挪 1mm」死循环的核心。
         self._edit_sigs = {}
@@ -838,6 +870,32 @@ class Loop:
         if name not in TOOLS:
             self.L.append("policy_error", {"error": "未注册工具 %s" % name})
             return
+        # reset 会把「还没落盘」的改动一并抹掉 —— 这个动作能把整道题作废，代价得先摆在眼前。
+        # 实测 T07#2：110 轮里 reset 了 9 次，正方体拉高做了 11 遍、球一次都没切，最后交了 6 个
+        # null。它不是不知道要回原始态（T07 确实要求「两个编辑各自从原始副本开始」），是不知道
+        # reset 会把它刚做完、还没 emit 的那一半一起丢掉 —— 于是「reset 回干净态切球」变成了
+        # 「reset 把正方体也清了 → 重拉 → 又 reset」，永远停在第一件事上。
+        # 只拒 1 次：真要丢弃重来时原样再调一遍就放行，不做硬锁。
+        if name == "reset" and self._reset_rejects < 1:
+            lost = self._unemitted_changes()
+            if lost:
+                self._reset_rejects += 1
+                self.gate_rejects += 1
+                what = "、".join("%s(%s)" % (t, s) for t, s in lost[:4])
+                more = "" if len(lost) <= 4 else " 等 %d 处" % len(lost)
+                self.L.append("reset_reject", {"lost": lost,
+                                               "emitted": sorted(self.emitted)})
+                self.steps.append({
+                    "id": "gate", "phase": self.phase, "tool": "reset",
+                    "rejected": True, "why": "有未落盘的几何改动",
+                    "obs": "这次 reset 会连**还没落盘**的改动一起丢掉：本次运行已做过 %s%s，"
+                           "而它们之后没有成功 emit 过（已落盘：%s）。"
+                           "如果目的是「改完这一个、回到原始态做另一个」，先把当前成果 emit 出去，"
+                           "再 reset —— reset 只回滚内存场景，已落盘的文件不受影响。"
+                           "如果确实要丢弃这些改动重来，原样再调一次 reset 就放行。"
+                           % (what, more,
+                              "、".join(sorted(os.path.basename(p) for p in self.emitted)) or "无")})
+                return
         if name == "emit" and isinstance(act.get("args"), dict):
             a_ = act["args"]
             path_ = a_.get("path")
@@ -893,18 +951,35 @@ class Loop:
             if work_n > 0 and done_n < need and self._emit_gate_rejects < 2:
                 self._emit_gate_rejects += 1
                 pending = [i for i in range(total_n) if i not in self._edit_done]
+                # 顺序很重要：清单里「改几何」和「体检」是混排的，而 agent 倾向从**第一项**
+                # 开始响应 —— 实测 T07#2，门控说「还差 mesh_health(C001)、select(C001)、
+                # cut_plane(C000)、mesh_health(C000)」，它就回去把 C001 的 mesh_health 重复
+                # 做了 20 次，而真正没做的那件事（切球）在第三位，110 轮里一次都没被执行。
+                # 改几何是不可替代的（不切就是没切），体检随时可以补 —— 所以先点改几何的。
+                geo = [i for i in pending if self.edit_checklist[i].get("tool") in EDIT_TOOLS]
+                oth = [i for i in pending if i not in geo]
+                pending = geo + oth
                 pend_desc = "、".join("%s(sids=%s)" % (self.edit_checklist[i]["tool"],
                                                       ",".join(self.edit_checklist[i]["sids"]) or "—")
                                       for i in pending[:4])
+                geo_desc = "、".join("%s(sids=%s)" % (self.edit_checklist[i]["tool"],
+                                                     ",".join(self.edit_checklist[i]["sids"]) or "—")
+                                     for i in geo)
                 self.gate_rejects += 1
                 self.steps.append({"id": "gate", "phase": self.phase, "tool": "emit",
                                    "rejected": True,
                                    "why": "清单未完成 %d/%d 项就尝试落盘" % (done_n, work_n),
                                    "obs": "已完成 %d/%d 项（%d 项工作，emit 是最后一项）。"
-                                          "还差：%s。回去做完这些再 emit —— "
+                                          "还差：%s。"
+                                          "%s"
+                                          "回去做完这些再 emit —— "
                                           "只做完一半就落盘，提交的模型缺另一半改动，"
                                           "复核会被审计驳回。这是第 %d 次拒绝，再拒 %d 次后强制放行"
                                           % (done_n, work_n, len(pending), pend_desc,
+                                             ("其中 %d 项是**改几何**的（%s）—— 这几项没做，"
+                                              "交上去的模型就缺这块改动，补不了；"
+                                              "体检类步骤等改完统一做一遍即可。"
+                                              % (len(geo), geo_desc)) if geo else "",
                                              self._emit_gate_rejects, 2 - self._emit_gate_rejects)})
                 self.L.append("emit_gate_reject",
                               {"done": done_n, "work": work_n, "pending": pending,
@@ -1076,11 +1151,21 @@ class Loop:
                         it["tool"], ",".join(it["sids"]) or "—")
                 elif not self.edits:
                     nxt = "这一阶段还没改过任何几何，先调编辑工具。"
-                obs = ("本次 %s 调用没有执行：它和 %s 是**同工具、同参数、几何也没变**，"
-                       "返回必然一字不差，再跑一遍拿不到新东西。%s"
-                       "要别的位置就把 sid / axis / 高度换掉，要复核就换个量法；"
-                       "（第 %d 次拒绝，再拒 %d 次会放行。）"
-                       % (name, first, nxt, self._edit_ro_rejects, left))
+                # 拒绝时把上次的返回原样带上。理由：这次调用确实不该执行（几何没变，
+                # 重算结果必然一字不差），但「不执行」不等于「不告诉它答案」——
+                # 原先把 obs 只写成一段说明，模型手里没数，往往再换一次参数重查，
+                # 等于用两轮拿一次的信息。现在一轮就拿到数，只是提示它别再问了。
+                prev = next((s for s in reversed(self.steps)
+                             if s.get("id") == first), None)
+                prev_obs = (prev or {}).get("obs") or ""
+                if len(prev_obs) > 1000:
+                    prev_obs = prev_obs[:1000] + " …（后续省略，原文在步骤 %s）" % first
+                obs = ("本次 %s 调用没有执行：它和 %s 是同工具、同参数，且几何自那之后没有变化 —— "
+                       "重算一遍返回的必然还是下面这份，直接用即可：\n%s\n"
+                       "%s"
+                       "（第 %d 次重复；再重复 %d 次后按放行处理，但那时结果仍是这一份。）"
+                       % (name, first, prev_obs, nxt,
+                          self._edit_ro_rejects, left))
                 self.steps.append({"id": sid, "phase": self.phase, "tool": name,
                                    "args": _short(args, 200), "why": why,
                                    "rejected": True, "why_rejected": "同参数重复调用",
@@ -1180,6 +1265,7 @@ class Loop:
             self._finish("STALLED")
             return
 
+        gen0 = self.bus.gen
         try:
             out = self.bus.call(name, args, sid)
         except Exception as e:
@@ -1211,6 +1297,16 @@ class Loop:
         self._sig_obs[sig] = (obs, stats)
         self._sig_out[sig] = out
         self._sig_first.setdefault(sig, sid)
+
+        # 几何被改过 -> 拓扑可能对不上了，主动推一句。
+        # 这是「信息」不是「规则」：不拦任何动作，只把「谁掉队了」摆到眼前。
+        # 没有这一条，T06 那种「墙改圆了、玻璃还是方片」在那一轮没有任何反馈 ——
+        # 模型得自己想起来「我刚才是不是该回头查一次族」，而它通常想不起来。
+        if self.bus.gen != gen0:
+            note = self._topology_note(_arg_sids(args))
+            if note and isinstance(obs, str) and obs.rstrip().endswith("}"):
+                obs = (obs.rstrip()[:-1]
+                       + ',"_topology":%s}' % json.dumps(note, ensure_ascii=False))
 
         # 「换措辞问同一个东西」：参数不同、返回一字不差。这类步骤在账本里占
         # 全部只读步的 7%，而现有签名检测一条都抓不到（签名按参数算）。
@@ -1506,8 +1602,11 @@ class Loop:
                 if matched >= 0:
                     self.L.append("checklist_done", {"index": matched,
                                                      "tool": name, "step": sid})
-                # 空转提示：同一签名 ≥2 次，说明它在反复做同一处改动
-                if self._edit_sigs[sig] >= 2:
+                # 空转提示：同一签名 ≥2 次，说明它在反复做同一处改动。
+                # reset / duplicate 不进这条：它们不带 sids，签名恒为同一个，文案「你已经在
+                # reset(sids=?) 上改了 2 次，左挪 1mm 右挪 1mm」既不对题也没用
+                # （reset 的代价由前面那道理性检查说，不靠次数提醒）。
+                if self._edit_sigs[sig] >= 2 and name not in ("reset", "duplicate"):
                     nxt = self._next_checklist_hint()
                     msg = ("你已经在 %s(sids=%s) 上改了 %d 次——这就是「左挪 1mm 右挪 1mm」的空转，"
                            "对最终成果没有影响。回到 checklist 的下一个未完成项，"
@@ -1612,6 +1711,26 @@ class Loop:
 
     # ------------------------------------------------------------ 阶段推进
 
+    def _topology_note(self, changed=None):
+        """几何刚被改过：用族的前后差异写一句「谁跟不上了」。
+
+        `changed` 是这一步被改的 sid 集合，用来挑视角：改了 C006 就只看「洞口在 C006 /
+        成员里有 C006」的那些族，不去重算无关的墙 —— 否则每次编辑都要把所有查过的族
+        重算一遍，既慢又容易冒出与本次改动无关的噪声。
+
+        只在模型**之前查过族**时才有内容。没查过就不推 —— 推了等于替它判断「哪里该看」，
+        而那是它自己的活；编排层只负责把已经发生的事实摆到眼前。
+        """
+        try:
+            from tools.family import _families          # 惰性：避免 import 期循环
+            diff = self.bus.topology.after_change(_families, changed)
+        except Exception:
+            # 推送失败绝不能让一次编辑作废：这里吞掉异常，只当「没什么要说的」。
+            return None
+        if not diff:
+            return None
+        return _topology_text(diff)
+
     def _note_fresh_numbers(self, sid, out):
         """记下这一步带回了几「个从未出现过的数」。
 
@@ -1649,8 +1768,10 @@ class Loop:
         if not isinstance(out, dict):
             return
         KEEP = {
-            # 洞口：谁落地=门、谁有窗台=窗
-            "openings": ("grounded", "sill_z", "width", "height", "area"),
+            # 洞口：谁落地=门、谁有窗台=窗；shape/rect_fill 决定「这个洞是不是矩形」，
+            # net_area 是实际缺料面积（area 只是外接矩形，圆洞会大 26%）
+            "openings": ("grounded", "sill_z", "width", "height", "area",
+                         "shape", "rect_fill", "net_area"),
             # 族：哪面墙、什么性质
             "assembly": ("wall", "facts", "opening", "label_scope"),
             # 距离/夹角/间隙：核心测量值
@@ -2442,6 +2563,32 @@ class Loop:
                                           "unknowns": len(ans.get("unknowns") or [])})
 
     # ------------------------------------------------------------ 收尾
+
+    def _unemitted_changes(self):
+        """自上次成功落盘以来、还没被 emit 带出去的几何改动：[(tool, "C001,C002"), ...]。
+
+        按**账本**算，不看内存状态 —— 因为要回答的问题正是「现在 reset 一下会丢掉什么」，
+        而 reset 之后内存里已经看不出丢的是什么了。落盘成功就清零：emit 之前的改动已经
+        在磁盘上留了副本，reset 抹掉内存场景不影响那份证据（工具的 degrade 说明就是这么写的）。
+        """
+        out = []
+        for st in self.steps:
+            tool = st.get("tool")
+            if st.get("rejected") or st.get("error"):
+                continue
+            if tool == "emit":
+                if '"path"' in str(st.get("obs") or ""):
+                    out = []                       # 落盘成功 → 之前的改动都有副本了
+                continue
+            if tool in EDIT_TOOLS and tool not in ("reset", "duplicate"):
+                a = st.get("args")
+                if isinstance(a, str):
+                    try:
+                        a = json.loads(a)
+                    except Exception:
+                        a = {}
+                out.append((tool, ",".join(sorted(_arg_sids(a or {}))) or "—"))
+        return out
 
     def _missing_card_keys(self, ans):
         """答案里缺了任务卡点名的哪些键。

@@ -336,6 +336,7 @@ episodes/*.json    决策记录（可回放）；adv_*.json 是故意做坏的�
 
 run.py             plan 执行器（对照组）
 core/runtime.py    哈希链账本 + 工具总线 + 引用解析（无 eval）
+core/topology.py   场景拓扑状态：洞口与族按代缓存（几何一改就整代作废，不存测量答案）
 tools/world.py     6→1 读入层：IFC/OBJ/glTF/USD → 世界坐标三角网格；裁决单位与朝向
 tools/geom.py      度量内核：距离（含见证点）、体积、截面、法向聚类、场景主方向
 tools/brep.py      三角汤 → 面结构：共面区域、边界环、内环（开口）、缺口面积
